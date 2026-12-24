@@ -20,6 +20,9 @@ interface AlbumDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAlbum(album: AlbumEntity): Long
 
+    @Query("UPDATE albums SET name = :name WHERE id = :id")
+    suspend fun renameAlbum(id: Long, name: String)
+
     @Query("DELETE FROM albums WHERE id = :id")
     suspend fun deleteAlbumById(id: Long)
 

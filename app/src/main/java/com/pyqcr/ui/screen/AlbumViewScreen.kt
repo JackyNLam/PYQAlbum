@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -92,6 +93,15 @@ fun AlbumViewScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAlbumMenu by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameTargetId by remember { mutableLongStateOf(-1L) }
+    var renameAlbumName by remember { mutableStateOf("") }
+    var cardMenuAlbumId by remember { mutableLongStateOf(-1L) }
+    val openRenameDialog: (AlbumEntity) -> Unit = { album ->
+        renameTargetId = album.id
+        renameAlbumName = album.name
+        showRenameDialog = true
+    }
 
     fun exportTo(destDir: java.io.File?, treeUri: android.net.Uri?) {
         val uris = openedUris
@@ -162,6 +172,20 @@ fun AlbumViewScreen(
                                 expanded = showAlbumMenu,
                                 onDismissRequest = { showAlbumMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename album") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        openRenameDialog(openedAlbum)
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Delete album", color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = {
@@ -273,6 +297,36 @@ fun AlbumViewScreen(
                                                 modifier = Modifier.size(40.dp)
                                             )
                                         }
+                                        Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                                            IconButton(
+                                                onClick = { cardMenuAlbumId = album.id }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.MoreVert,
+                                                    contentDescription = "Album menu",
+                                                    tint = Color.White
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = cardMenuAlbumId == album.id,
+                                                onDismissRequest = { cardMenuAlbumId = -1L }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Rename album") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Default.Edit,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        cardMenuAlbumId = -1L
+                                                        openRenameDialog(album)
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Text(
@@ -366,6 +420,49 @@ fun AlbumViewScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewAlbum = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename album") },
+            text = {
+                OutlinedTextField(
+                    value = renameAlbumName,
+                    onValueChange = { renameAlbumName = it },
+                    singleLine = true,
+                    label = { Text("Album name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameAlbumName.isNotBlank(),
+                    onClick = {
+                        val name = renameAlbumName.trim()
+                        val targetId = renameTargetId
+                        showRenameDialog = false
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                val existing = dao.getAlbumByName(name)
+                                if (existing != null && existing.id != targetId) {
+                                    false
+                                } else {
+                                    dao.renameAlbum(targetId, name)
+                                    true
+                                }
+                            }
+                            snackbarHostState.showSnackbar(
+                                if (ok) "Renamed to \"$name\"" else "An album named \"$name\" already exists"
+                            )
+                        }
+                    }
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
             }
         )
     }

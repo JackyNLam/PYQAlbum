@@ -317,7 +317,7 @@ fun VideoPlayer(
                     .fillMaxHeight(0.55f)
                     .pointerInput(data) {
                         val slop = viewConfiguration.touchSlop
-                        val jumpStepPx = 48.dp.toPx()
+                        val jumpStepPx = 24.dp.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var accumX = 0f
