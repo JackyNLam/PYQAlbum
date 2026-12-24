@@ -307,8 +307,8 @@ fun VideoPlayer(
         }
 
         // Center horizontal swipe: swipe left/right in the middle of the video
-        // to jump in larger 30-second steps (the edge/vertical gestures stay
-        // with the surrounding viewer).
+        // to jump continuously in 60-second steps while the finger travels
+        // (the edge/vertical gestures stay with the surrounding viewer).
         if (ready && !failed) {
             Box(
                 modifier = Modifier
@@ -317,7 +317,7 @@ fun VideoPlayer(
                     .fillMaxHeight(0.55f)
                     .pointerInput(data) {
                         val slop = viewConfiguration.touchSlop
-                        val jumpStepPx = 90.dp.toPx()
+                        val jumpStepPx = 48.dp.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var accumX = 0f
@@ -347,11 +347,11 @@ fun VideoPlayer(
                                         val dir = if (sinceJump > 0f) 1 else -1
                                         sinceJump -= dir * jumpStepPx
                                         val max = durationMs.coerceAtLeast(0f)
-                                        val target = (positionMs + 30_000f * dir)
+                                        val target = (positionMs + 60_000f * dir)
                                             .coerceIn(0f, max)
                                         playerRef?.seekTo(target.toInt())
                                         positionMs = target
-                                        seekHint = (if (dir > 0) "▶▶ +30s · " else "◀◀ -30s · ") +
+                                        seekHint = (if (dir > 0) "▶▶ +60s · " else "◀◀ -60s · ") +
                                             seekHintTime(target)
                                         seekHintTick += 1
                                     }

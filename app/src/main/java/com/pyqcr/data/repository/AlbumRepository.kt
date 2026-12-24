@@ -36,6 +36,7 @@ class AlbumRepository(
 ) {
     private val imageDao = database.imageDao()
     private val tagDao = database.tagDao()
+    private val albumDao = database.albumDao()
 
     fun getAllImages(): Flow<List<ImageItem>> {
         return imageDao.getAllImages().map { entities ->
@@ -162,6 +163,7 @@ class AlbumRepository(
         if (uris.isEmpty()) return
         imageDao.deleteImagesByUri(uris)
         tagDao.removeAllTagsFromImages(uris)
+        albumDao.removeItemsWithUri(uris)
     }
 
     suspend fun refreshImagesFromMediaStore() = withContext(ioDispatcher) {

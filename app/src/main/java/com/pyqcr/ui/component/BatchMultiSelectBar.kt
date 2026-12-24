@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
@@ -81,6 +83,8 @@ fun BatchMultiSelectBar(
     onRate: () -> Unit,
     onFavourite: () -> Unit,
     onSelectForAi: () -> Unit,
+    onSelectForAiTag: () -> Unit = {},
+    onAddToAlbum: () -> Unit = {},
     onResize: () -> Unit,
     onRename: () -> Unit,
     onAiEdit: () -> Unit,
@@ -169,6 +173,11 @@ fun BatchMultiSelectBar(
                                 text = { Text("Favourite") },
                                 leadingIcon = { Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.size(18.dp)) }
                             )
+                            DropdownMenuItem(
+                                onClick = { showMenu = false; onAddToAlbum() },
+                                text = { Text("Add to album") },
+                                leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            )
                             if (onShare != null) {
                                 DropdownMenuItem(
                                     onClick = { showMenu = false; onShare() },
@@ -223,6 +232,11 @@ fun BatchMultiSelectBar(
                                         onClick = { showMenu = false; onSelectForAi() },
                                         text = { Text("AI Rating") },
                                         leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    )
+                                    DropdownMenuItem(
+                                        onClick = { showMenu = false; onSelectForAiTag() },
+                                        text = { Text("AI Tag") },
+                                        leadingIcon = { Icon(Icons.Default.Sell, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     )
                                     DropdownMenuItem(
                                         onClick = { showMenu = false; onAiEdit() },

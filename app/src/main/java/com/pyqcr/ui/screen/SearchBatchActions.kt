@@ -32,10 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pyqcr.ai.AiEditSelectionStore
 import com.pyqcr.data.model.ImageItem
+import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.RatingBar
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.ui.viewmodel.AlbumViewModel
+import com.pyqcr.util.AiTagSelectionStore
 import com.pyqcr.util.FavouriteStore
 import com.pyqcr.util.ImageEditSelectionStore
 import com.pyqcr.util.PermissionHelper
@@ -48,7 +50,7 @@ import java.io.File
 /** The batch actions the search result list offers — the folder view's menu. */
 enum class SearchBatchAction {
     TAG, RATE, FAVOURITE, DELETE, RESIZE, COLLAGE, RENAME,
-    COPY, MOVE, VAULT, AI_RATING, AI_EDIT, EDIT_IMAGES, WECHAT_GRID
+    COPY, MOVE, VAULT, AI_RATING, AI_TAG, ADD_TO_ALBUM, AI_EDIT, EDIT_IMAGES, WECHAT_GRID
 }
 
 /**
@@ -93,6 +95,8 @@ fun SearchBatchActionHost(
     var showDestinations by remember { mutableStateOf(false) }
     var destIsCopy by remember { mutableStateOf(true) }
     var showAiRole by remember { mutableStateOf(false) }
+    var showAddToAlbum by remember { mutableStateOf(false) }
+    var albumUris by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var pendingDelete by remember { mutableStateOf<List<String>?>(null) }
     var pendingAllFiles by remember { mutableStateOf<List<String>?>(null) }
@@ -338,6 +342,16 @@ fun SearchBatchActionHost(
                 notify("Added ${pending.size} image(s) to the AI Rating queue")
                 onConsumed()
             }
+            SearchBatchAction.AI_TAG -> {
+                AiTagSelectionStore.add(context, pending)
+                notify("Added ${pending.size} image(s) to the AI Tag queue")
+                onConsumed()
+            }
+            SearchBatchAction.ADD_TO_ALBUM -> {
+                albumUris = pending
+                showAddToAlbum = true
+                onConsumed()
+            }
             SearchBatchAction.EDIT_IMAGES -> {
                 ImageEditSelectionStore.save(context, pending)
                 onConsumed()
@@ -511,6 +525,17 @@ fun SearchBatchActionHost(
                         notify("Could not save the collage")
                     }
                 }
+            }
+        )
+    }
+
+    if (showAddToAlbum) {
+        AddToAlbumDialog(
+            uris = albumUris,
+            onDismiss = { showAddToAlbum = false },
+            onAdded = { albumName, addedCount ->
+                showAddToAlbum = false
+                notify("Added $addedCount item(s) to \"$albumName\"")
             }
         )
     }

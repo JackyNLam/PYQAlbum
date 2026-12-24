@@ -924,6 +924,7 @@ fun ImageDetailScreen(
                         )
                         if (newUri != null && newUri != sourceUri) {
                             tagDao.moveImageCrossRef(sourceUri, newUri)
+                            app.database.albumDao().moveItemUri(sourceUri, newUri)
                         }
                     }
                 }

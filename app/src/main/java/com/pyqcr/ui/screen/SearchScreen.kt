@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
@@ -75,6 +76,7 @@ import coil3.compose.AsyncImage
 import com.pyqcr.PyqCrApp
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.BatchMultiSelectBar
 import kotlinx.coroutines.Dispatchers
@@ -168,6 +170,7 @@ fun SearchScreen(
     var multiSelect by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchAction by remember { mutableStateOf<SearchBatchAction?>(null) }
+    var albumDialogUris by remember { mutableStateOf<List<String>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -288,6 +291,14 @@ fun SearchScreen(
                 },
                 actions = {
                     if (applied != null) {
+                        if (resultUris.isNotEmpty()) {
+                            IconButton(onClick = { albumDialogUris = resultUris }) {
+                                Icon(
+                                    Icons.Default.Collections,
+                                    contentDescription = "Save results to album"
+                                )
+                            }
+                        }
                         // Back to the form with everything still filled in — the
                         // criteria and the result list never share the screen.
                         TextButton(onClick = { applied = null }) {
@@ -320,6 +331,8 @@ fun SearchScreen(
                     onFavourite = { batchAction = SearchBatchAction.FAVOURITE },
                     onDelete = { batchAction = SearchBatchAction.DELETE },
                     onSelectForAi = { batchAction = SearchBatchAction.AI_RATING },
+                    onSelectForAiTag = { batchAction = SearchBatchAction.AI_TAG },
+                    onAddToAlbum = { batchAction = SearchBatchAction.ADD_TO_ALBUM },
                     onAiEdit = { batchAction = SearchBatchAction.AI_EDIT },
                     onEditImages = { batchAction = SearchBatchAction.EDIT_IMAGES },
                     onWechatGrid = { batchAction = SearchBatchAction.WECHAT_GRID },
@@ -638,6 +651,25 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    albumDialogUris?.let { uris ->
+        AddToAlbumDialog(
+            uris = uris,
+            onDismiss = { albumDialogUris = null },
+            onAdded = { albumName, addedCount ->
+                albumDialogUris = null
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        "Added $addedCount item(s) to \"$albumName\""
+                    )
+                }
+                // The toolbar action saves the whole result set, so leave the
+                // selection mode when it finishes.
+                multiSelect = false
+                selection = emptySet()
+            }
+        )
     }
 
     // ---- batch action host ---------------------------------------------

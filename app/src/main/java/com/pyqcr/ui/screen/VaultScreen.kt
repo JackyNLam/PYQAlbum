@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
@@ -2459,7 +2460,7 @@ private fun VaultBatchBar(
                         onClick = { showMenu = false; onMoveOut() },
                         leadingIcon = {
                             Icon(
-                                Icons.Default.PlayArrow,
+                                Icons.Default.ExitToApp,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )

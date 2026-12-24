@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -102,6 +103,7 @@ import com.pyqcr.ui.viewmodel.AlbumViewModel
 import com.pyqcr.ui.viewmodel.FolderSortMode
 import com.pyqcr.ui.viewmodel.FolderListSortMode
 import com.pyqcr.ui.viewmodel.GroupByMode
+import com.pyqcr.util.AiTagSelectionStore
 import com.pyqcr.util.FavouriteStore
 import com.pyqcr.util.ImageEditSelectionStore
 import com.pyqcr.util.ImageUtil
@@ -142,6 +144,8 @@ fun AlbumScreen(
     onNavigateToWechatGrid: () -> Unit = {},
     onNavigateToSearch: () -> Unit = {},
     onNavigateToVault: () -> Unit = {},
+    onNavigateToAlbums: () -> Unit = {},
+    onNavigateToAiTag: () -> Unit = {},
     viewModel: AlbumViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -192,11 +196,13 @@ fun AlbumScreen(
         pendingDrawerNav = null
         drawerState.snapTo(DrawerValue.Closed)
         when (target) {
+            "albums" -> onNavigateToAlbums()
             "image_edit" -> onNavigateToImageEdit()
             "wechat_grid" -> onNavigateToWechatGrid()
             "search" -> onNavigateToSearch()
             "ai_edit" -> onNavigateToAiEdit()
             "ai_rating" -> onNavigateToAiSelection()
+            "ai_tag" -> onNavigateToAiTag()
             "vault" -> onNavigateToVault()
         }
     }
@@ -245,6 +251,8 @@ fun AlbumScreen(
     var showTagDialog by remember { mutableStateOf(false) }
     var showRateDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    // Add the current multi-selection to a named album
+    var showAddToAlbumDialog by remember { mutableStateOf(false) }
     // "AI Rating" batch menu: when the selection already has AI scores, ask the
     // user whether they want to toggle the queue or remove the stored AI info.
     var showAiRatingChoiceDialog by remember { mutableStateOf(false) }
@@ -305,7 +313,7 @@ fun AlbumScreen(
     var retryCopyMove by remember { mutableStateOf<Pair<String, File>?>(null) }
     var retryTreeUri by remember { mutableStateOf<Uri?>(null) }
 
-    /** Re-point tag cross-refs to the new URI of each image that was just moved. */
+    /** Re-point tag/album cross-refs to the new URI of each image that was just moved. */
     fun remapMovedTags(oldToNew: Map<String, String>) {
         if (oldToNew.isEmpty()) return
         scope.launch {
@@ -316,6 +324,7 @@ fun AlbumScreen(
                     )
                     if (newUri != null && newUri != oldUri) {
                         tagDao.moveImageCrossRef(oldUri, newUri)
+                        app.database.albumDao().moveItemUri(oldUri, newUri)
                     }
                 }
             }
@@ -1595,100 +1604,153 @@ fun AlbumScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
-                Spacer(Modifier.height(16.dp))
-
-                Text(
-                    text = "pyqAlbum",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
-                )
-
-                HorizontalDivider()
-
-                DrawerItem(
-                    icon = Icons.Default.Folder,
-                    label = "Folder",
-                    selected = selectedBrowseMode == BrowseMode.FOLDER,
-                    onClick = {
-                        selectedBrowseMode = BrowseMode.FOLDER
-                        selectedTagName = null
-                        scope.launch { drawerState.close() }
+            ModalDrawerSheet(
+                modifier = Modifier.width(304.dp),
+                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    // Brand header
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(148.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.tertiary
+                                    )
+                                )
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 22.dp, vertical = 20.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Color.White.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Collections,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "pyqAlbum",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Private photo gallery",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.82f)
+                            )
+                        }
                     }
-                )
 
-                DrawerItem(
-                    icon = Icons.Default.Label,
-                    label = "Tag",
-                    selected = selectedBrowseMode == BrowseMode.TAG,
-                    onClick = {
-                        selectedBrowseMode = BrowseMode.TAG
-                        selectedTagName = null
-                        scope.launch { drawerState.close() }
-                    }
-                )
+                    DrawerSectionLabel("Library")
+                    DrawerItem(
+                        icon = Icons.Default.Folder,
+                        label = "Folder",
+                        selected = selectedBrowseMode == BrowseMode.FOLDER,
+                        onClick = {
+                            selectedBrowseMode = BrowseMode.FOLDER
+                            selectedTagName = null
+                            scope.launch { drawerState.close() }
+                        }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.Collections,
+                        label = "Album View",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "albums" }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.Label,
+                        label = "Tag",
+                        selected = selectedBrowseMode == BrowseMode.TAG,
+                        onClick = {
+                            selectedBrowseMode = BrowseMode.TAG
+                            selectedTagName = null
+                            scope.launch { drawerState.close() }
+                        }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.Search,
+                        label = "Search",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "search" }
+                    )
 
-                DrawerItem(
-                    icon = Icons.Default.Search,
-                    label = "Search",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "search" }
-                )
+                    DrawerSectionLabel("Tools")
+                    DrawerItem(
+                        icon = Icons.Default.Brush,
+                        label = "Image Edit",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "image_edit" }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.GridView,
+                        label = "WeChat Grid",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "wechat_grid" }
+                    )
 
-                // Rating tab removed — sorting by rating is now done via the Sort button
-                // inside a folder's image grid view.
+                    DrawerSectionLabel("AI")
+                    DrawerItem(
+                        icon = Icons.Default.Edit,
+                        label = "AI Edit",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "ai_edit" }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "AI Rating",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "ai_rating" }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.Sell,
+                        label = "AI Tag",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "ai_tag" }
+                    )
 
-                Spacer(Modifier.weight(1f))
+                    DrawerSectionLabel("Private")
+                    DrawerItem(
+                        icon = Icons.Default.Lock,
+                        label = "Photo Vault",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "vault" }
+                    )
+                    DrawerItem(
+                        icon = Icons.Default.Delete,
+                        label = "Recycle Bin",
+                        selected = selectedBrowseMode == BrowseMode.RECYCLE_BIN,
+                        onClick = {
+                            selectedBrowseMode = BrowseMode.RECYCLE_BIN
+                            selectedFolder = null
+                            selectedTagName = null
+                            scope.launch { drawerState.close() }
+                        }
+                    )
 
-                HorizontalDivider()
-
-                DrawerItem(
-                    icon = Icons.Default.Brush,
-                    label = "Image Edit",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "image_edit" }
-                )
-
-                DrawerItem(
-                    icon = Icons.Default.GridView,
-                    label = "WeChat Grid",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "wechat_grid" }
-                )
-
-                DrawerItem(
-                    icon = Icons.Default.Edit,
-                    label = "AI Edit",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "ai_edit" }
-                )
-
-                DrawerItem(
-                    icon = Icons.Default.AutoAwesome,
-                    label = "AI Rating",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "ai_rating" }
-                )
-
-                DrawerItem(
-                    icon = Icons.Default.Lock,
-                    label = "Photo Vault",
-                    selected = false,
-                    onClick = { pendingDrawerNav = "vault" }
-                )
-
-                DrawerItem(
-                    icon = Icons.Default.Delete,
-                    label = "Recycle Bin",
-                    selected = selectedBrowseMode == BrowseMode.RECYCLE_BIN,
-                    onClick = {
-                        selectedBrowseMode = BrowseMode.RECYCLE_BIN
-                        selectedFolder = null
-                        selectedTagName = null
-                        scope.launch { drawerState.close() }
-                    }
-                )
+                    Spacer(Modifier.height(20.dp))
+                }
             }
         }
     ) {
@@ -2184,6 +2246,15 @@ fun AlbumScreen(
                                 showAiRatingChoiceDialog = true
                             } else {
                                 toggleAiRatingSelection()
+                            }
+                        },
+                        onAddToAlbum = { showAddToAlbumDialog = true },
+                        onSelectForAiTag = {
+                            AiTagSelectionStore.add(context, selectedImageUris)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "Added ${selectedImageUris.size} item(s) to the AI Tag queue"
+                                )
                             }
                         },
                         onCopyTo = {
@@ -3094,6 +3165,22 @@ fun AlbumScreen(
                 )
             }
 
+            if (showAddToAlbumDialog) {
+                AddToAlbumDialog(
+                    uris = selectedImageUris.toList(),
+                    onDismiss = { showAddToAlbumDialog = false },
+                    onAdded = { albumName, addedCount ->
+                        isMultiSelectMode = false
+                        selectedImageUris = emptySet()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Added $addedCount item(s) to \"$albumName\""
+                            )
+                        }
+                    }
+                )
+            }
+
             // Tag dialog — single entry: add a tag or remove one from the selection
             if (showTagDialog) {
                 var tagDialogMode by remember { mutableStateOf("add") } // "add" or "remove"
@@ -3387,23 +3474,61 @@ fun AlbumScreen(
     }
 }
 @Composable
+private fun DrawerSectionLabel(text: String) {
+    Text(
+        text = text.uppercase(Locale.US),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.4.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        modifier = Modifier.padding(start = 26.dp, top = 16.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
 private fun DrawerItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val contentColor = if (selected)
-        MaterialTheme.colorScheme.primary
-    else
-        MaterialTheme.colorScheme.onSurface
+    val colors = NavigationDrawerItemDefaults.colors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        unselectedContainerColor = Color.Transparent,
+        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurface
+    )
 
     NavigationDrawerItem(
-        icon = { Icon(icon, contentDescription = label) },
-        label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp))
+            }
+        },
+        label = {
+            Text(
+                text = label,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            )
+        },
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+        colors = colors,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .height(48.dp)
     )
 }
 

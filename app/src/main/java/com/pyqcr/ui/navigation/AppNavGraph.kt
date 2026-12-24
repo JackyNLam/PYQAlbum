@@ -27,6 +27,8 @@ object Routes {
     const val AI_SELECT = "ai_select"
     const val BATCH_EDIT = "batch_edit/{mode}"
     const val VAULT = "vault"
+    const val ALBUMS = "albums"
+    const val AI_TAG = "ai_tag"
 
     /**
      * URL-encode the imageUri so that Navigation Compose doesn't break
@@ -107,7 +109,31 @@ fun AppNavGraph() {
                 },
                 onNavigateToVault = {
                     navController.navigate(Routes.VAULT)
+                },
+                onNavigateToAlbums = {
+                    navController.navigate(Routes.ALBUMS)
+                },
+                onNavigateToAiTag = {
+                    navController.navigate(Routes.AI_TAG)
                 }
+            )
+        }
+
+        composable(Routes.ALBUMS) {
+            AlbumViewScreen(
+                onBack = { popIfCurrent(Routes.ALBUMS) },
+                onImageClick = { imageUri, imageList ->
+                    currentImages = imageList
+                    currentImageIndex = imageList.indexOf(imageUri)
+                    viewerEnterDirection = 0
+                    navController.navigate(Routes.imageDetail(imageUri))
+                }
+            )
+        }
+
+        composable(Routes.AI_TAG) {
+            AiTagScreen(
+                onBack = { popIfCurrent(Routes.AI_TAG) }
             )
         }
 
