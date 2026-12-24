@@ -89,6 +89,7 @@ import com.google.gson.Gson
 import com.pyqcr.PyqCrApp
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.ImageThumbnail
 import com.pyqcr.ui.component.MotionPhotoPlayer
 import com.pyqcr.ui.component.QrCodeEmptyDialog
@@ -229,6 +230,10 @@ fun VaultScreen(onBack: () -> Unit) {
     var showDecryptKeyDialog by remember { mutableStateOf(false) }
     var decryptKeyInput by remember { mutableStateOf("") }
     var pendingDecryptIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    // Move-out folder chooser — the user picks where the unlocked files land.
+    var showMoveOutDialog by remember { mutableStateOf(false) }
+    var moveOutTargets by remember { mutableStateOf<List<VaultEntry>>(emptyList()) }
 
     val scope = rememberCoroutineScope()
 
@@ -530,6 +535,59 @@ fun VaultScreen(onBack: () -> Unit) {
         showEncryptionKeyDialog = true
     }
 
+    /** Move unlocked entries out to [destRelPath] (null = each entry's original folder). */
+    val performMoveOut: (List<VaultEntry>, String?) -> Unit = { targets, destRelPath ->
+        if (targets.isNotEmpty()) {
+            scope.launch {
+                var ok = 0
+                for (entry in targets) {
+                    val moved = withContext(Dispatchers.IO) {
+                        VaultStorage.moveOut(context, entry, null, destRelPath)
+                    }
+                    if (moved) ok++
+                }
+                if (targets.any { it.id == viewingEntry?.id }) closeViewer()
+                refreshEntries()
+                vaultMultiSelect = false
+                vaultSelection = emptySet()
+                val where = destRelPath?.trim('/')?.takeIf { it.isNotBlank() }
+                    ?: "its original folder"
+                Toast.makeText(
+                    context,
+                    if (ok == targets.size) {
+                        "Moved $ok file(s) to $where"
+                    } else {
+                        "Moved $ok of ${targets.size} file(s) to $where"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    /** Ask where to move entries out; encrypted entries must be decrypted first. */
+    val startMoveOut: (List<VaultEntry>) -> Unit = { targets ->
+        val movable = targets.filterNot { it.encrypted }
+        val locked = targets.size - movable.size
+        if (movable.isEmpty()) {
+            Toast.makeText(
+                context,
+                "Decrypt this file before moving it out",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            if (locked > 0) {
+                Toast.makeText(
+                    context,
+                    "$locked encrypted file(s) must be decrypted first",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            moveOutTargets = movable
+            showMoveOutDialog = true
+        }
+    }
+
     /** Run [action] for [entry], requesting the vault password when needed. */
     val requirePasswordOrRun: (VaultAction, VaultEntry) -> Unit = { action, entry ->
         if (action == VaultAction.ENCRYPT && !VaultStorage.hasPassword(context)) {
@@ -547,13 +605,8 @@ fun VaultScreen(onBack: () -> Unit) {
         } else if (action == VaultAction.DECRYPT) {
             // Decrypting always asks the user to type the encryption key.
             requestDecrypt(listOf(entry))
-        } else if (action == VaultAction.MOVE_OUT && entry.encrypted) {
-            // Encrypted files cannot leave the vault before being decrypted.
-            Toast.makeText(
-                context,
-                "Decrypt this file before moving it out",
-                Toast.LENGTH_SHORT
-            ).show()
+        } else if (action == VaultAction.MOVE_OUT) {
+            startMoveOut(listOf(entry))
         } else if (action == VaultAction.ENCRYPT && !VaultStorage.hasEncryptionKey(context)) {
             // The media encryption key must exist before anything is encrypted.
             pendingAction = VaultAction.ENCRYPT to entry
@@ -573,6 +626,7 @@ fun VaultScreen(onBack: () -> Unit) {
         when {
             selected.isEmpty() -> Unit
             action == VaultAction.DECRYPT -> requestDecrypt(selected)
+            action == VaultAction.MOVE_OUT -> startMoveOut(selected)
             action == VaultAction.ENCRYPT && !VaultStorage.hasEncryptionKey(context) -> {
                 Toast.makeText(
                     context,
@@ -1200,6 +1254,8 @@ fun VaultScreen(onBack: () -> Unit) {
                                         } else {
                                             val single = event.changes.firstOrNull { it.pressed }
                                                 ?: continue
+                                            // A child (video center seek swipe) already claimed it.
+                                            if (single.isConsumed) continue
                                             if (single.positionChanged()) {
                                                 verticalAccum += single.positionChange().y
                                                 horizontalAccum += single.positionChange().x
@@ -2075,6 +2131,54 @@ fun VaultScreen(onBack: () -> Unit) {
             }
         )
     }
+
+    // ===================== Move out destination chooser =====================
+    if (showMoveOutDialog) {
+        CopyMoveDestinationDialog(
+            isCopy = false,
+            title = if (moveOutTargets.size == 1) {
+                "Move out to folder"
+            } else {
+                "Move ${moveOutTargets.size} items out to folder"
+            },
+            extraCardLabel = "Original folder",
+            onPickExtra = {
+                val targets = moveOutTargets
+                showMoveOutDialog = false
+                moveOutTargets = emptyList()
+                performMoveOut(targets, null)
+            },
+            onPickFolder = { dir ->
+                val root = android.os.Environment.getExternalStorageDirectory()
+                val rel = try {
+                    val relative = dir.relativeTo(root).invariantSeparatorsPath
+                    if (relative.isBlank() || relative.startsWith("..")) {
+                        null
+                    } else {
+                        relative.trim('/') + "/"
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+                if (rel == null) {
+                    Toast.makeText(
+                        context,
+                        "That folder cannot be used — pick one on internal storage",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    val targets = moveOutTargets
+                    showMoveOutDialog = false
+                    moveOutTargets = emptyList()
+                    performMoveOut(targets, rel)
+                }
+            },
+            onDismiss = {
+                showMoveOutDialog = false
+                moveOutTargets = emptyList()
+            }
+        )
+    }
 }
 
 /** One tile in the vault grid. Encrypted entries show a lock instead of a preview. */
@@ -2942,7 +3046,12 @@ object VaultStorage {
      * Encrypted entries are decrypted with [password] in memory first. The
      * vault copy is removed on success.
      */
-    fun moveOut(context: Context, entry: VaultEntry, password: String?): Boolean {
+    fun moveOut(
+        context: Context,
+        entry: VaultEntry,
+        password: String?,
+        targetRelPath: String? = null
+    ): Boolean {
         val bytes = try {
             if (entry.encrypted) {
                 if (password.isNullOrEmpty()) return false
@@ -2976,7 +3085,11 @@ object VaultStorage {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         else
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val rel = restoreRelativePath(entry.relPath)
+        val rel = if (!targetRelPath.isNullOrBlank()) {
+            targetRelPath.trim('/') + "/"
+        } else {
+            restoreRelativePath(entry.relPath)
+        }
         val toDownload = rel.trim('/').substringBefore('/').lowercase() == "download"
         var exported: Uri? = null
         exported = insertVaultOut(context, mediaCollection, name, mime, rel, true, bytes)

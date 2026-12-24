@@ -1175,6 +1175,9 @@ fun ImageDetailScreen(
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 } else {
                                     val change = event.changes.firstOrNull { it.pressed } ?: continue
+                                    // A child (e.g. the video player's center seek
+                                    // swipe) already claimed this gesture.
+                                    if (change.isConsumed) continue
                                     if (change.positionChanged()) {
                                         verticalAccum += change.positionChange().y
                                         horizontalAccum += change.positionChange().x

@@ -1,6 +1,7 @@
 package com.pyqcr.ui.screen
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -2245,6 +2246,58 @@ fun AlbumScreen(
                                 performDelete()
                             } else {
                                 showDeleteDialog = true
+                            }
+                        },
+                        onShare = {
+                            val uris = selectedImageUris.toList()
+                            if (uris.isNotEmpty()) {
+                                try {
+                                    val parsed = uris.map { Uri.parse(it) }
+                                    val types = parsed.mapNotNull {
+                                        context.contentResolver.getType(it)
+                                    }.distinct()
+                                    val hasVideo = uris.any { it.contains("/video/") }
+                                    val mime = when {
+                                        parsed.size == 1 ->
+                                            types.firstOrNull() ?: if (hasVideo) "video/*" else "image/*"
+                                        types.isNotEmpty() && types.all { it.startsWith("image/") } -> "image/*"
+                                        types.isNotEmpty() && types.all { it.startsWith("video/") } -> "video/*"
+                                        hasVideo -> "*/*"
+                                        else -> "image/*"
+                                    }
+                                    val intent = if (parsed.size == 1) {
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = mime
+                                            putExtra(Intent.EXTRA_STREAM, parsed[0])
+                                            clipData = ClipData.newUri(
+                                                context.contentResolver, "shared", parsed[0]
+                                            )
+                                        }
+                                    } else {
+                                        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                            type = mime
+                                            putParcelableArrayListExtra(
+                                                Intent.EXTRA_STREAM,
+                                                ArrayList(parsed)
+                                            )
+                                            clipData = ClipData.newUri(
+                                                context.contentResolver, "shared", parsed[0]
+                                            ).apply {
+                                                parsed.drop(1).forEach { addItem(ClipData.Item(it)) }
+                                            }
+                                        }
+                                    }
+                                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(
+                                        Intent.createChooser(intent, "Share")
+                                    )
+                                } catch (e: Exception) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            "Could not share: ${e.message}"
+                                        )
+                                    }
+                                }
                             }
                         },
                         onResize = {

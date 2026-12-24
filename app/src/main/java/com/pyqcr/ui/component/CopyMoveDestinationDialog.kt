@@ -74,7 +74,10 @@ fun CopyMoveDestinationDialog(
     isCopy: Boolean,
     onDismiss: () -> Unit,
     onPickFolder: (File) -> Unit,
-    onPickSystem: () -> Unit
+    onPickSystem: (() -> Unit)? = null,
+    title: String? = null,
+    extraCardLabel: String? = null,
+    onPickExtra: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val root = remember { Environment.getExternalStorageDirectory() }
@@ -107,7 +110,7 @@ fun CopyMoveDestinationDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = if (isCopy) "Copy to folder" else "Move to folder",
+                    text = title ?: if (isCopy) "Copy to folder" else "Move to folder",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -136,6 +139,16 @@ fun CopyMoveDestinationDialog(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.heightIn(max = 400.dp)
                         ) {
+                            if (extraCardLabel != null && onPickExtra != null) {
+                                item {
+                                    DestinationFolderCard(
+                                        name = extraCardLabel,
+                                        detail = null,
+                                        icon = Icons.Default.Folder,
+                                        onClick = onPickExtra
+                                    )
+                                }
+                            }
                             items(folders, key = { it.dir.absolutePath }) { folder ->
                                 DestinationFolderCard(
                                     name = folder.name,
@@ -152,13 +165,16 @@ fun CopyMoveDestinationDialog(
                                     onClick = { browsing = true }
                                 )
                             }
-                            item {
-                                DestinationFolderCard(
-                                    name = "System picker",
-                                    detail = "Choose any location",
-                                    icon = Icons.Default.FolderOpen,
-                                    onClick = onPickSystem
-                                )
+                            val system = onPickSystem
+                            if (system != null) {
+                                item {
+                                    DestinationFolderCard(
+                                        name = "System picker",
+                                        detail = "Choose any location",
+                                        icon = Icons.Default.FolderOpen,
+                                        onClick = system
+                                    )
+                                }
                             }
                         }
                     }
@@ -274,18 +290,21 @@ fun CopyMoveDestinationDialog(
                             Text("Album folders", style = MaterialTheme.typography.labelMedium)
                         }
                     } else {
-                        OutlinedButton(
-                            onClick = onPickSystem,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("System", style = MaterialTheme.typography.labelMedium)
+                        val system = onPickSystem
+                        if (system != null) {
+                            OutlinedButton(
+                                onClick = system,
+                                modifier = Modifier.height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("System", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                     Spacer(Modifier.weight(1f))

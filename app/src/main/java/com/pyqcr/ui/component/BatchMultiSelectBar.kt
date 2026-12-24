@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -88,7 +89,8 @@ fun BatchMultiSelectBar(
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onMoveToVault: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onShare: (() -> Unit)? = null
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var subMenu by remember { mutableStateOf<BatchSubMenu?>(null) }
@@ -167,6 +169,13 @@ fun BatchMultiSelectBar(
                                 text = { Text("Favourite") },
                                 leadingIcon = { Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.size(18.dp)) }
                             )
+                            if (onShare != null) {
+                                DropdownMenuItem(
+                                    onClick = { showMenu = false; onShare() },
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                )
+                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 onClick = { subMenu = BatchSubMenu.AI_TOOLS },

@@ -8,15 +8,22 @@ import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
@@ -41,13 +48,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.pyqcr.ui.util.FileOperationHelper
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Plays a plain video file (MP4/WebM/MOV…) with [MediaPlayer] on a
@@ -60,6 +71,7 @@ import java.util.Locale
  * Playback controls (play/pause, a draggable seek bar, and ±10-second
  * jump buttons) overlay the bottom of the video while it is ready.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoPlayer(
     data: String,
@@ -84,7 +96,28 @@ fun VideoPlayer(
     var positionMs by remember(data) { mutableFloatStateOf(0f) }
     var durationMs by remember(data) { mutableFloatStateOf(0f) }
     var isSeeking by remember(data) { mutableStateOf(false) }
+    // Transient feedback shown in the middle after a horizontal seek swipe.
+    var seekHint by remember(data) { mutableStateOf<String?>(null) }
+    var seekHintTick by remember(data) { mutableIntStateOf(0) }
     val context = LocalContext.current
+
+    LaunchedEffect(seekHintTick) {
+        if (seekHintTick > 0) {
+            delay(700)
+            seekHint = null
+        }
+    }
+
+    val seekBy: (Float) -> Unit = { deltaMs ->
+        val max = durationMs.coerceAtLeast(0f)
+        val target = (positionMs + deltaMs).coerceIn(0f, max)
+        playerRef?.seekTo(target.toInt())
+        positionMs = target
+    }
+    val seekHintTime: (Float) -> String = { ms ->
+        val total = (ms.coerceAtLeast(0f).toInt() / 1000)
+        String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+    }
 
     // Automatic retries: keying the AndroidView by [attempt] forces a fresh
     // TextureView + MediaPlayer for each retry.
@@ -273,11 +306,80 @@ fun VideoPlayer(
             )
         }
 
+        // Center horizontal swipe: swipe left/right in the middle of the video
+        // to jump in larger 30-second steps (the edge/vertical gestures stay
+        // with the surrounding viewer).
+        if (ready && !failed) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.55f)
+                    .pointerInput(data) {
+                        val slop = viewConfiguration.touchSlop
+                        val jumpStepPx = 90.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var accumX = 0f
+                            var accumY = 0f
+                            var mode = 0 // 0 undecided, 1 horizontal seek, -1 vertical (leave to viewer)
+                            var sinceJump = 0f
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val delta = change.positionChange()
+                                if (mode == 0) {
+                                    accumX += delta.x
+                                    accumY += delta.y
+                                    if (abs(accumX) > slop || abs(accumY) > slop) {
+                                        mode = if (abs(accumX) >= abs(accumY)) 1 else -1
+                                        if (mode == -1) return@awaitEachGesture
+                                        sinceJump = accumX
+                                        change.consume()
+                                    }
+                                } else {
+                                    change.consume()
+                                    sinceJump += delta.x
+                                }
+                                if (mode == 1) {
+                                    while (abs(sinceJump) >= jumpStepPx) {
+                                        val dir = if (sinceJump > 0f) 1 else -1
+                                        sinceJump -= dir * jumpStepPx
+                                        val max = durationMs.coerceAtLeast(0f)
+                                        val target = (positionMs + 30_000f * dir)
+                                            .coerceIn(0f, max)
+                                        playerRef?.seekTo(target.toInt())
+                                        positionMs = target
+                                        seekHint = (if (dir > 0) "▶▶ +30s · " else "◀◀ -30s · ") +
+                                            seekHintTime(target)
+                                        seekHintTick += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+            )
+        }
+
         // Loading spinner while the video prepares
         if (!ready && !failed) {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center),
                 color = Color.White
+            )
+        }
+
+        // Transient seek feedback from a horizontal swipe
+        seekHint?.let { hint ->
+            Text(
+                text = hint,
+                color = Color.White,
+                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
 
@@ -336,14 +438,20 @@ fun VideoPlayer(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = {
-                        val target = (positionMs - 10_000f).coerceAtLeast(0f)
-                        playerRef?.seekTo(target.toInt())
-                        positionMs = target
-                    }) {
+                    // Tap = ±10 s, long-press = ±60 s
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = { seekBy(-10_000f) },
+                                onLongClick = { seekBy(-60_000f) }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Filled.Replay10,
-                            contentDescription = "Back 10 seconds",
+                            contentDescription = "Back 10 seconds (hold for 60)",
                             tint = Color.White
                         )
                     }
@@ -365,14 +473,19 @@ fun VideoPlayer(
                             tint = Color.White
                         )
                     }
-                    IconButton(onClick = {
-                        val target = (positionMs + 10_000f).coerceAtMost(durationMs.coerceAtLeast(1f))
-                        playerRef?.seekTo(target.toInt())
-                        positionMs = target
-                    }) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = { seekBy(10_000f) },
+                                onLongClick = { seekBy(60_000f) }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Filled.Forward10,
-                            contentDescription = "Forward 10 seconds",
+                            contentDescription = "Forward 10 seconds (hold for 60)",
                             tint = Color.White
                         )
                     }

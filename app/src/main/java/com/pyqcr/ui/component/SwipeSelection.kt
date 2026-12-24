@@ -24,18 +24,21 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.flow.collect
+import kotlin.math.abs
 
 /**
  * Drag-across-thumbnails selection for the photo grids.
  *
  * In multi-select mode the grid container watches the gesture in the Initial
- * pointer pass, and once the finger has moved past the touch slop it
+ * pointer pass, and once a horizontal drag passes the touch slop it
  * hit-tests every cell's layout bounds and reports the ones the finger
  * crosses. Each reported thumbnail is selected (never deselected), so a
- * single diagonal/linear swipe can pick a whole run of photos.
+ * single sideways swipe can pick a whole run of photos.
  *
- * Taps are untouched: nothing is consumed until a real drag starts, and a
- * drag that starts in a gap between cells is left to the grid scroller.
+ * Taps and vertical drags are untouched: nothing is consumed until a
+ * horizontal drag starts, so the grid still scrolls up and down while
+ * selecting, and a drag that starts in a gap between cells is left to the
+ * grid scroller.
  */
 @Stable
 class SwipeSelectionState {
@@ -167,9 +170,13 @@ fun Modifier.swipeSelectContainer(
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) break
                     if (!selecting) {
-                        if ((change.position - down.position).getDistance() >
-                            touchSlop
-                        ) {
+                        val delta = change.position - down.position
+                        if (delta.getDistance() > touchSlop) {
+                            // Mostly vertical drag → let the grid scroll
+                            // instead of hijacking it for selection.
+                            if (abs(delta.y) > abs(delta.x)) {
+                                return@awaitEachGesture
+                            }
                             selecting = true
                             state.dragging = true
                         }
