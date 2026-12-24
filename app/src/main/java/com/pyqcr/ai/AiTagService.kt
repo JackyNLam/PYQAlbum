@@ -63,7 +63,8 @@ class AiTagService {
             append("You are an image tagging assistant. Look at the image and choose ONLY from this list of existing tags:\n")
             append(existingTags.joinToString(" | "))
             append("\n\nReturn ONLY a JSON array of tag names copied exactly from the list above that clearly describe this image, e.g. [\"tag1\",\"tag2\"].\n")
-            append("Never invent a new tag. If none of the existing tags fit, return [].")
+            append("Never invent a new tag. If none of the existing tags fit, return [].\n")
+            append("Do not explain your reasoning; reply with the JSON array only.")
         }
 
         val content = listOf(
@@ -76,7 +77,7 @@ class AiTagService {
         val requestBody = mapOf(
             "model" to modelName,
             "messages" to listOf(mapOf("role" to "user", "content" to content)),
-            "max_tokens" to 256
+            "max_tokens" to 512
         )
 
         val request = Request.Builder()
@@ -105,16 +106,26 @@ class AiTagService {
             }
             val messageContent = extractMessageContent(root)
                 ?: return AiTagOutcome(tags = emptyList(), rawContent = rawBody, error = "No message content")
-            val candidates = parseTagArray(messageContent)
-                ?: return AiTagOutcome(tags = emptyList(), rawContent = messageContent, error = "No JSON array in reply")
+            val cleanContent = stripReasoning(messageContent)
+            onDebug("reply: ${cleanContent.take(400)}")
 
-            val existingByLower = existingTags.associateBy { it.lowercase() }
+            // 1) JSON arrays (possibly several, e.g. reasoning followed by the
+            //    final answer) — take the last one that parses.
+            val arrays = extractJsonArrays(cleanContent)
             val matched = LinkedHashSet<String>()
-            for (candidate in candidates) {
-                val key = candidate.trim().removePrefix("#").lowercase()
-                existingByLower[key]?.let { matched.add(it) }
+            if (arrays.isNotEmpty()) {
+                matched += matchExisting(arrays.last(), existingTags)
             }
-            AiTagOutcome(tags = matched.toList(), rawContent = messageContent)
+            // 2) Fallback for plain-text answers: comma/newline separated tag
+            //    names, or existing tag names appearing verbatim in the reply.
+            if (matched.isEmpty()) {
+                matched += matchExisting(splitLooseTokens(cleanContent), existingTags)
+            }
+            if (matched.isEmpty()) {
+                matched += existingTags.filter { tag -> containsTagMention(cleanContent, tag) }
+            }
+            onDebug("matched: ${if (matched.isEmpty()) "(none)" else matched.joinToString(", ")}")
+            AiTagOutcome(tags = matched.toList(), rawContent = cleanContent)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -125,10 +136,13 @@ class AiTagService {
     private fun extractMessageContent(root: JsonObject): String? {
         val choices: JsonArray = root.getAsJsonArray("choices") ?: return null
         if (choices.size() == 0) return null
-        val message = choices[0].asJsonObject.getAsJsonObject("message") ?: return null
+        val firstChoice = choices[0].asJsonObject
+        val message = firstChoice.getAsJsonObject("message") ?: return null
         val content: JsonElement = message.get("content") ?: return null
-        if (content.isJsonPrimitive) return content.asString
-        if (content.isJsonArray) {
+        if (content.isJsonPrimitive) {
+            val text = content.asString
+            if (text.isNotBlank()) return text
+        } else if (content.isJsonArray) {
             val sb = StringBuilder()
             content.asJsonArray.forEach { part ->
                 if (part.isJsonObject) {
@@ -138,26 +152,154 @@ class AiTagService {
                     sb.append(part.asString)
                 }
             }
-            return sb.toString()
+            if (sb.isNotBlank()) return sb.toString()
+        }
+        // Some reasoning-capable endpoints leave content empty and put the
+        // reply in reasoning_content / reasoning instead.
+        for (key in listOf("reasoning_content", "reasoning")) {
+            val alt = message.get(key)
+            if (alt != null && alt.isJsonPrimitive && alt.asString.isNotBlank()) {
+                return alt.asString
+            }
         }
         return null
     }
 
-    private fun parseTagArray(content: String): List<String>? {
-        val match = Regex("""\[[\s\S]*\]""").find(content) ?: return null
-        return try {
-            val arr = JsonParser.parseString(match.value).asJsonArray
-            arr.mapNotNull { element ->
-                when {
-                    element.isJsonPrimitive -> element.asString
-                    element.isJsonObject -> element.asJsonObject.get("tag")
-                        ?.takeIf { it.isJsonPrimitive }?.asString
-                    else -> null
+    /** Remove `<think>…</think>` blocks emitted by reasoning models. */
+    private fun stripReasoning(text: String): String {
+        val withoutThink = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+            .replace(text, "")
+        // Unterminated <think> block (truncated reply): keep what follows it, if anything.
+        return withoutThink.replace(Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE), "").trim()
+    }
+
+    /**
+     * Scan for every balanced top-level `[...]` bracket group and parse each as
+     * a JSON string array (or array of `{"tag": …}` objects).
+     */
+    private fun extractJsonArrays(content: String): List<List<String>> {
+        val arrays = mutableListOf<List<String>>()
+        var i = 0
+        while (i < content.length) {
+            if (content[i] == '[') {
+                var depth = 0
+                var inString = false
+                var escaped = false
+                var end = -1
+                var j = i
+                while (j < content.length) {
+                    val c = content[j]
+                    if (inString) {
+                        if (escaped) escaped = false
+                        else if (c == '\\') escaped = true
+                        else if (c == '"') inString = false
+                    } else {
+                        when (c) {
+                            '"' -> inString = true
+                            '[' -> depth++
+                            ']' -> {
+                                depth--
+                                if (depth == 0) {
+                                    end = j
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    j++
+                }
+                if (end > i) {
+                    val parsed = parseArrayString(content.substring(i, end + 1))
+                    if (parsed != null) {
+                        arrays.add(parsed)
+                        i = end + 1
+                        continue
+                    }
                 }
             }
-        } catch (e: Exception) {
-            null
+            i++
         }
+        return arrays
+    }
+
+    /** Parse `["a","b"]` or `[{"tag":"a"}]`; falls back to comma-splitting the inner text. */
+    private fun parseArrayString(candidate: String): List<String>? {
+        try {
+            val elem = JsonParser.parseString(candidate)
+            if (elem.isJsonArray) {
+                val arr = elem.asJsonArray
+                val looksLikeTags = arr.all { e ->
+                    e.isJsonPrimitive ||
+                        (e.isJsonObject && e.asJsonObject.entrySet().any { it.value.isJsonPrimitive })
+                } && arr.any { it.isJsonPrimitive || it.isJsonObject }
+                if (looksLikeTags) {
+                    val list = arr.mapNotNull { e ->
+                        when {
+                            e.isJsonPrimitive -> e.asString
+                            e.isJsonObject -> {
+                                val obj = e.asJsonObject
+                                listOf("tag", "name", "label")
+                                    .firstNotNullOfOrNull { key ->
+                                        obj.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+                                    }
+                            }
+                            else -> null
+                        }
+                    }
+                    return list
+                }
+            }
+        } catch (_: Exception) {
+        }
+        // Unquoted / single-quoted list inside the brackets
+        val inner = candidate.removePrefix("[").removeSuffix("]").trim()
+        if (inner.isEmpty()) return emptyList()
+        val tokens = inner.split(Regex("""\s*[,，、]\s*"""))
+            .map { cleanCandidate(it) }
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        // Only treat it as a tag array when it has no sentence-like punctuation.
+        return if (tokens.size <= 30) tokens else null
+    }
+
+    private fun splitLooseTokens(content: String): List<String> {
+        return content.split(Regex("""[\s,，、;；|/\\\n\r\[\]{}()"'`“”‘’「」『』]+"""))
+            .map { cleanCandidate(it) }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun cleanCandidate(raw: String): String {
+        var s = raw.trim()
+        s = s.trim('"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』', '.', '。')
+        s = s.trim()
+        s = s.removePrefix("#").removePrefix("＃")
+        return s.trim()
+    }
+
+    /** True when [tag] appears in [text] as its own word (ASCII) or verbatim (CJK). */
+    private fun containsTagMention(text: String, tag: String): Boolean {
+        if (tag.isBlank()) return false
+        val firstChar = tag.first()
+        val asciiWord = firstChar.code < 128 && firstChar.isLetterOrDigit()
+        return if (asciiWord) {
+            val pattern = Regex(
+                "(?i)(?<![A-Za-z0-9_])" + Regex.escape(tag) + "(?![A-Za-z0-9_])"
+            )
+            pattern.containsMatchIn(text)
+        } else {
+            tag.length >= 1 && text.contains(tag, ignoreCase = true)
+        }
+    }
+
+    private fun matchExisting(candidates: List<String>, existingTags: List<String>): List<String> {
+        val existingByLower = existingTags.associateBy { it.lowercase() }
+        val matched = LinkedHashSet<String>()
+        for (candidate in candidates) {
+            val key = cleanCandidate(candidate).lowercase()
+            if (key.isEmpty()) continue
+            existingByLower[key]?.let { matched.add(it) }
+        }
+        return matched.toList()
     }
 
     private suspend fun executeCancellable(request: Request): Response =
