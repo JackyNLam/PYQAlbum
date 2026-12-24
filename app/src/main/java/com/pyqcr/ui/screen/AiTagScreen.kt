@@ -292,7 +292,10 @@ fun AiTagScreen(onBack: () -> Unit) {
                                     val localLogs = mutableListOf<String>()
                                     val pair: Pair<com.pyqcr.ai.AiTagOutcome?, String?> =
                                         withContext(Dispatchers.IO) {
-                                        val resized = resizer.resizeForAi(Uri.parse(uri))
+                                        val resized = resizer.resizeForAi(
+                                            imageUri = Uri.parse(uri),
+                                            targetWidth = 1000
+                                        )
                                         if (resized == null) {
                                             null to "Resize failed"
                                         } else {

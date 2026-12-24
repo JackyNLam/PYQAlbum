@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -65,8 +66,8 @@ private fun GroupLabel(text: String) {
 
 /** The batch menu's collapsed action groups, kept out of the top level. */
 private enum class BatchSubMenu(val label: String) {
-    AI_TOOLS("AI & Tools"),
-    SIZE("Resize & Collage"),
+    AI("AI"),
+    TOOLS("Tools"),
     ORGANIZE("Organize")
 }
 
@@ -152,9 +153,10 @@ fun BatchMultiSelectBar(
                             }
                         )
                     } else {
-                        // Less-used actions live in three submenus; a group opens
-                        // inside the same dropdown (the sort menu's "Group by"
-                        // does the same) so nothing floats over the grid.
+                        // Less-used actions live in three submenus (AI, Tools,
+                        // Organize); a group opens inside the same dropdown (the
+                        // sort menu's "Group by" does the same) so nothing floats
+                        // over the grid.
                         val group = subMenu
                         if (group == null) {
                             HorizontalDivider()
@@ -187,14 +189,14 @@ fun BatchMultiSelectBar(
                             }
                             HorizontalDivider()
                             DropdownMenuItem(
-                                onClick = { subMenu = BatchSubMenu.AI_TOOLS },
-                                text = { GroupLabel(BatchSubMenu.AI_TOOLS.label) },
+                                onClick = { subMenu = BatchSubMenu.AI },
+                                text = { GroupLabel(BatchSubMenu.AI.label) },
                                 leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
                             )
                             DropdownMenuItem(
-                                onClick = { subMenu = BatchSubMenu.SIZE },
-                                text = { GroupLabel(BatchSubMenu.SIZE.label) },
-                                leadingIcon = { Icon(Icons.Default.PhotoSizeSelectLarge, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                onClick = { subMenu = BatchSubMenu.TOOLS },
+                                text = { GroupLabel(BatchSubMenu.TOOLS.label) },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp)) }
                             )
                             DropdownMenuItem(
                                 onClick = { subMenu = BatchSubMenu.ORGANIZE },
@@ -227,7 +229,7 @@ fun BatchMultiSelectBar(
                             )
                             HorizontalDivider()
                             when (group) {
-                                BatchSubMenu.AI_TOOLS -> {
+                                BatchSubMenu.AI -> {
                                     DropdownMenuItem(
                                         onClick = { showMenu = false; onSelectForAi() },
                                         text = { Text("AI Rating") },
@@ -243,18 +245,8 @@ fun BatchMultiSelectBar(
                                         text = { Text("AI Edit") },
                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onEditImages() },
-                                        text = { Text("Edit images") },
-                                        leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onWechatGrid() },
-                                        text = { Text("WeChat Grid") },
-                                        leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
                                 }
-                                BatchSubMenu.SIZE -> {
+                                BatchSubMenu.TOOLS -> {
                                     DropdownMenuItem(
                                         onClick = { showMenu = false; onResize() },
                                         text = { Text("Resize") },
@@ -264,6 +256,16 @@ fun BatchMultiSelectBar(
                                         onClick = { showMenu = false; onCollage() },
                                         text = { Text("Collage") },
                                         leadingIcon = { Icon(Icons.Default.GridOn, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    )
+                                    DropdownMenuItem(
+                                        onClick = { showMenu = false; onEditImages() },
+                                        text = { Text("Edit images") },
+                                        leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    )
+                                    DropdownMenuItem(
+                                        onClick = { showMenu = false; onWechatGrid() },
+                                        text = { Text("WeChat Grid") },
+                                        leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     )
                                 }
                                 BatchSubMenu.ORGANIZE -> {

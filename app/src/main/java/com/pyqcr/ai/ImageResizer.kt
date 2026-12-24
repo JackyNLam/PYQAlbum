@@ -28,7 +28,8 @@ class ImageResizer(private val context: Context) {
     fun resizeForAi(
         imageUri: Uri,
         maxDimension: Int = 800,
-        quality: Int = 80
+        quality: Int = 80,
+        targetWidth: Int? = null
     ): String? {
         return try {
             val bytes = readBytesSafely(imageUri)
@@ -36,7 +37,7 @@ class ImageResizer(private val context: Context) {
             if (bytes == null || bytes.size == 0) {
                 // No byte array (too big or unreadable) — try a sampled stream
                 // decode straight from the source.
-                return decodeFromStreamAndSave(imageUri, maxDimension, quality)
+                return decodeFromStreamAndSave(imageUri, maxDimension, quality, targetWidth)
             }
 
             // First decode bounds
@@ -49,14 +50,16 @@ class ImageResizer(private val context: Context) {
             val origHeight = boundsOptions.outHeight
             if (origWidth <= 0 || origHeight <= 0) {
                 // Header did not parse — hand the whole decode to the stream path.
-                return decodeFromStreamAndSave(imageUri, maxDimension, quality)
+                return decodeFromStreamAndSave(imageUri, maxDimension, quality, targetWidth)
             }
 
-            // Calculate sample size so the LONGEST side lands near maxDimension;
+            // Calculate sample size so the LONGEST side lands near maxDimension
+            // (or the WIDTH near targetWidth when one is requested);
             // decodeByteArray applies inSampleSize as a power-of-two subsample.
-            val longest = maxOf(origWidth, origHeight)
+            val reference = if (targetWidth != null) origWidth else maxOf(origWidth, origHeight)
+            val limit = targetWidth ?: maxDimension
             var sampleSize = 1
-            while (longest / (sampleSize * 2) >= maxDimension) {
+            while (reference / (sampleSize * 2) >= limit) {
                 sampleSize *= 2
             }
 
@@ -95,10 +98,10 @@ class ImageResizer(private val context: Context) {
                 return saveOriginalBytes(bytes)
             }
 
-            // Scale to exact maxDimension; on OOM keep the sampled bitmap at
-            // its decoded size rather than failing the image.
+            // Scale to exact maxDimension (or targetWidth); on OOM keep the
+            // sampled bitmap at its decoded size rather than failing the image.
             val targetSize = calculateTargetSize(
-                sampledBitmap.width, sampledBitmap.height, maxDimension
+                sampledBitmap.width, sampledBitmap.height, maxDimension, targetWidth
             )
             val scaledBitmap = try {
                 Bitmap.createScaledBitmap(
@@ -175,9 +178,14 @@ class ImageResizer(private val context: Context) {
     }
 
     /** Full stream-based pipeline for sources that refuse the byte-array path. */
-    private fun decodeFromStreamAndSave(imageUri: Uri, maxDimension: Int, quality: Int): String? {
+    private fun decodeFromStreamAndSave(
+        imageUri: Uri,
+        maxDimension: Int,
+        quality: Int,
+        targetWidth: Int?
+    ): String? {
         val sampled = decodeFromStream(context, imageUri, 1) ?: return null
-        val targetSize = calculateTargetSize(sampled.width, sampled.height, maxDimension)
+        val targetSize = calculateTargetSize(sampled.width, sampled.height, maxDimension, targetWidth)
         val scaledBitmap = try {
             Bitmap.createScaledBitmap(sampled, targetSize.first, targetSize.second, true)
         } catch (e: OutOfMemoryError) {
@@ -229,7 +237,17 @@ class ImageResizer(private val context: Context) {
         }
     }
 
-    private fun calculateTargetSize(width: Int, height: Int, maxDimension: Int): Pair<Int, Int> {
+    private fun calculateTargetSize(
+        width: Int,
+        height: Int,
+        maxDimension: Int,
+        targetWidth: Int?
+    ): Pair<Int, Int> {
+        if (targetWidth != null) {
+            val newWidth = minOf(width, targetWidth).coerceAtLeast(1)
+            val scale = newWidth.toFloat() / width
+            return newWidth to (height * scale).toInt().coerceAtLeast(1)
+        }
         return if (width >= height) {
             val newWidth = minOf(width, maxDimension)
             val scale = newWidth.toFloat() / width

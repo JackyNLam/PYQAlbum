@@ -1649,13 +1649,13 @@ fun AlbumScreen(
                             }
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "pyqAlbum",
+                                text = "AI Social Album",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                             Text(
-                                text = "Private photo gallery",
+                                text = "AI photo gallery",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.82f)
                             )
@@ -1789,7 +1789,7 @@ fun AlbumScreen(
                                 when {
                                     selectedFolder == ALL_FOLDERS_SENTINEL -> "All Folders"
                                     selectedFolder != null -> selectedFolder!!
-                                    else -> "pyqAlbum"
+                                    else -> "AI Social Album"
                                 }
                             )
                             BrowseMode.TAG -> Text(selectedTagName ?: "Tags")

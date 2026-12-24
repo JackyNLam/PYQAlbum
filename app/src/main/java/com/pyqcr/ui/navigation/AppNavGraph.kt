@@ -127,7 +127,10 @@ fun AppNavGraph() {
                     currentImageIndex = imageList.indexOf(imageUri)
                     viewerEnterDirection = 0
                     navController.navigate(Routes.imageDetail(imageUri))
-                }
+                },
+                onNavigateToImageEdit = { navController.navigate(Routes.IMAGE_EDIT) },
+                onNavigateToWechatGrid = { navController.navigate(Routes.WECHAT_GRID) },
+                onNavigateToAiEdit = { navController.navigate(Routes.AI_EDIT) }
             )
         }
 
@@ -178,7 +181,10 @@ fun AppNavGraph() {
                     nextUri?.let { next ->
                         viewerEnterDirection = 1
                         navController.navigate(Routes.imageDetail(next)) {
-                            popUpTo(Routes.ALBUM) { inclusive = false }
+                            // Replace only the current viewer entry so the screen
+                            // that opened it (Album View, Search, Tag, Rating, …)
+                            // stays on the back stack for the system Back key.
+                            popUpTo(backStackEntry.destination.id) { inclusive = true }
                             launchSingleTop = true
                         }
                     }
@@ -187,7 +193,7 @@ fun AppNavGraph() {
                     previousUri?.let { prev ->
                         viewerEnterDirection = -1
                         navController.navigate(Routes.imageDetail(prev)) {
-                            popUpTo(Routes.ALBUM) { inclusive = false }
+                            popUpTo(backStackEntry.destination.id) { inclusive = true }
                             launchSingleTop = true
                         }
                     }

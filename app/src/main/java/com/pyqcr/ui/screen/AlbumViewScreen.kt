@@ -1,18 +1,25 @@
 package com.pyqcr.ui.screen
 
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -35,6 +42,7 @@ import com.pyqcr.data.db.AlbumEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
 import com.pyqcr.ui.component.AppSnackbarHost
+import com.pyqcr.ui.component.BatchMultiSelectBar
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.ImageThumbnail
 import com.pyqcr.ui.util.FileOperationHelper
@@ -47,11 +55,14 @@ import kotlinx.coroutines.withContext
  * Album View: named albums collected from the folder grid and the search
  * results. Inside an album every item can be exported (copied) to a folder.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AlbumViewScreen(
     onBack: () -> Unit,
-    onImageClick: (String, List<String>) -> Unit
+    onImageClick: (String, List<String>) -> Unit,
+    onNavigateToImageEdit: () -> Unit = {},
+    onNavigateToWechatGrid: () -> Unit = {},
+    onNavigateToAiEdit: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as PyqCrApp
@@ -87,6 +98,101 @@ fun AlbumViewScreen(
         openedUris.mapNotNull { libraryByUri[it] }
     }
     val albumUris = remember(openedItems) { openedItems.map { it.uri } }
+
+    // Batch selection inside an album — the same long-press / toggle flow as
+    // the folder view.
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedImageUris by remember { mutableStateOf(setOf<String>()) }
+    var batchAction by remember { mutableStateOf<SearchBatchAction?>(null) }
+
+    // Remember the top cell before entering the viewer and put it back when the
+    // system Back key returns to this album grid.
+    val albumGridState = rememberLazyGridState()
+    var savedAnchorUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedAnchorOffset by rememberSaveable { mutableIntStateOf(0) }
+    var restoreDone by remember { mutableStateOf(false) }
+
+    fun captureAnchor() {
+        val item = albumGridState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.key is String } ?: return
+        savedAnchorUri = item.key as String
+        savedAnchorOffset = (-item.offset.y).coerceAtLeast(0)
+    }
+
+    fun closeAlbum() {
+        isMultiSelectMode = false
+        selectedImageUris = emptySet()
+        batchAction = null
+        openedAlbumId = -1L
+    }
+
+    LaunchedEffect(openedAlbumId, openedItems.size, savedAnchorUri, restoreDone) {
+        if (restoreDone) return@LaunchedEffect
+        val anchor = savedAnchorUri
+        if (anchor == null) {
+            restoreDone = true
+            return@LaunchedEffect
+        }
+        if (openedItems.isEmpty()) return@LaunchedEffect
+        val index = openedItems.indexOfFirst { it.uri == anchor }
+        if (index >= 0) {
+            albumGridState.scrollToItem(index, savedAnchorOffset.coerceAtLeast(0))
+        }
+        restoreDone = true
+    }
+
+    BackHandler(enabled = isMultiSelectMode || openedAlbum != null) {
+        when {
+            isMultiSelectMode -> {
+                isMultiSelectMode = false
+                selectedImageUris = emptySet()
+            }
+            openedAlbum != null -> closeAlbum()
+        }
+    }
+
+    fun shareSelected() {
+        val uris = selectedImageUris.toList()
+        if (uris.isEmpty()) return
+        try {
+            val parsed = uris.map { Uri.parse(it) }
+            val types = parsed.mapNotNull { context.contentResolver.getType(it) }.distinct()
+            val hasVideo = uris.any { it.contains("/video/") }
+            val mime = when {
+                parsed.size == 1 ->
+                    types.firstOrNull() ?: if (hasVideo) "video/*" else "image/*"
+                types.isNotEmpty() && types.all { it.startsWith("image/") } -> "image/*"
+                types.isNotEmpty() && types.all { it.startsWith("video/") } -> "video/*"
+                hasVideo -> "*/*"
+                else -> "image/*"
+            }
+            val intent = if (parsed.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, parsed[0])
+                    clipData = ClipData.newUri(
+                        context.contentResolver, "shared", parsed[0]
+                    )
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = mime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(parsed))
+                    clipData = ClipData.newUri(
+                        context.contentResolver, "shared", parsed[0]
+                    ).apply {
+                        parsed.drop(1).forEach { addItem(ClipData.Item(it)) }
+                    }
+                }
+            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(intent, "Share"))
+        } catch (e: Exception) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Could not share: ${e.message}")
+            }
+        }
+    }
 
     var showNewAlbum by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
@@ -151,7 +257,14 @@ fun AlbumViewScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        if (openedAlbum != null) openedAlbumId = -1L else onBack()
+                        when {
+                            isMultiSelectMode -> {
+                                isMultiSelectMode = false
+                                selectedImageUris = emptySet()
+                            }
+                            openedAlbum != null -> closeAlbum()
+                            else -> onBack()
+                        }
                     }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                     }
@@ -208,6 +321,41 @@ fun AlbumViewScreen(
             )
         },
         snackbarHost = { AppSnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (isMultiSelectMode && openedAlbum != null) {
+                val allContextSelected = albumUris.isNotEmpty() &&
+                    albumUris.all { it in selectedImageUris }
+                BatchMultiSelectBar(
+                    selectedCount = selectedImageUris.size,
+                    allContextSelected = allContextSelected,
+                    onCancel = {
+                        isMultiSelectMode = false
+                        selectedImageUris = emptySet()
+                    },
+                    onSelectAll = {
+                        selectedImageUris = if (allContextSelected) emptySet()
+                        else selectedImageUris + albumUris.toSet()
+                    },
+                    onCollage = { batchAction = SearchBatchAction.COLLAGE },
+                    onTag = { batchAction = SearchBatchAction.TAG },
+                    onRate = { batchAction = SearchBatchAction.RATE },
+                    onFavourite = { batchAction = SearchBatchAction.FAVOURITE },
+                    onSelectForAi = { batchAction = SearchBatchAction.AI_RATING },
+                    onSelectForAiTag = { batchAction = SearchBatchAction.AI_TAG },
+                    onAddToAlbum = { batchAction = SearchBatchAction.ADD_TO_ALBUM },
+                    onResize = { batchAction = SearchBatchAction.RESIZE },
+                    onRename = { batchAction = SearchBatchAction.RENAME },
+                    onAiEdit = { batchAction = SearchBatchAction.AI_EDIT },
+                    onEditImages = { batchAction = SearchBatchAction.EDIT_IMAGES },
+                    onWechatGrid = { batchAction = SearchBatchAction.WECHAT_GRID },
+                    onCopyTo = { batchAction = SearchBatchAction.COPY },
+                    onMoveTo = { batchAction = SearchBatchAction.MOVE },
+                    onMoveToVault = { batchAction = SearchBatchAction.VAULT },
+                    onDelete = { batchAction = SearchBatchAction.DELETE },
+                    onShare = { shareSelected() }
+                )
+            }
+        },
         floatingActionButton = {
             if (openedAlbum == null) {
                 FloatingActionButton(onClick = {
@@ -269,7 +417,15 @@ fun AlbumViewScreen(
                                 ?.imageUri
                             val count = itemsByAlbum[album.id]?.size ?: 0
                             ElevatedCard(
-                                onClick = { openedAlbumId = album.id },
+                                onClick = {
+                                    isMultiSelectMode = false
+                                    selectedImageUris = emptySet()
+                                    batchAction = null
+                                    savedAnchorUri = null
+                                    savedAnchorOffset = 0
+                                    restoreDone = false
+                                    openedAlbumId = album.id
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
@@ -363,6 +519,7 @@ fun AlbumViewScreen(
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
+                        state = albumGridState,
                         contentPadding = PaddingValues(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -371,10 +528,34 @@ fun AlbumViewScreen(
                             .background(Color.White)
                     ) {
                         items(openedItems, key = { it.uri }) { item ->
+                            val isSelected = item.uri in selectedImageUris
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
-                                    .clickable { onImageClick(item.uri, albumUris) }
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isMultiSelectMode) {
+                                                selectedImageUris = if (isSelected)
+                                                    selectedImageUris - item.uri
+                                                else
+                                                    selectedImageUris + item.uri
+                                            } else {
+                                                captureAnchor()
+                                                onImageClick(item.uri, albumUris)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (isMultiSelectMode) {
+                                                selectedImageUris = if (isSelected)
+                                                    selectedImageUris - item.uri
+                                                else
+                                                    selectedImageUris + item.uri
+                                            } else {
+                                                isMultiSelectMode = true
+                                                selectedImageUris = setOf(item.uri)
+                                            }
+                                        }
+                                    )
                             ) {
                                 ImageThumbnail(
                                     imageUri = item.uri,
@@ -383,6 +564,37 @@ fun AlbumViewScreen(
                                     rating = item.rating,
                                     aiScore = item.aiScore
                                 )
+                                if (isMultiSelectMode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                if (isSelected) Color(0x80000000)
+                                                else Color(0x33000000)
+                                            )
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .background(
+                                                color = if (isSelected)
+                                                    MaterialTheme.colorScheme.primary
+                                                else Color.White.copy(alpha = 0.6f),
+                                                shape = CircleShape
+                                            )
+                                            .padding(3.dp)
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -510,4 +722,15 @@ fun AlbumViewScreen(
             }
         )
     }
+
+    SearchBatchActionHost(
+        action = batchAction,
+        uris = selectedImageUris.toList(),
+        images = openedItems,
+        onConsumed = { batchAction = null },
+        onMessage = { text -> scope.launch { snackbarHostState.showSnackbar(text) } },
+        onNavigateToImageEdit = onNavigateToImageEdit,
+        onNavigateToWechatGrid = onNavigateToWechatGrid,
+        onNavigateToAiEdit = onNavigateToAiEdit
+    )
 }
