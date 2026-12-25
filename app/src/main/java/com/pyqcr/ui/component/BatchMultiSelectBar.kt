@@ -86,6 +86,7 @@ fun BatchMultiSelectBar(
     onSelectForAi: () -> Unit,
     onSelectForAiTag: () -> Unit = {},
     onAddToAlbum: () -> Unit = {},
+    onRemoveFromAlbum: (() -> Unit)? = null,
     onResize: () -> Unit,
     onRename: () -> Unit,
     onAiEdit: () -> Unit,
@@ -180,13 +181,6 @@ fun BatchMultiSelectBar(
                                 text = { Text("Add to album") },
                                 leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp)) }
                             )
-                            if (onShare != null) {
-                                DropdownMenuItem(
-                                    onClick = { showMenu = false; onShare() },
-                                    text = { Text("Share") },
-                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                )
-                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 onClick = { subMenu = BatchSubMenu.AI },
@@ -290,6 +284,20 @@ fun BatchMultiSelectBar(
                                         text = { Text("Move to Vault") },
                                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     )
+                                    if (onShare != null) {
+                                        DropdownMenuItem(
+                                            onClick = { showMenu = false; onShare() },
+                                            text = { Text("Share") },
+                                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                        )
+                                    }
+                                    if (onRemoveFromAlbum != null) {
+                                        DropdownMenuItem(
+                                            onClick = { showMenu = false; onRemoveFromAlbum() },
+                                            text = { Text("Remove from album") },
+                                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -45,6 +46,9 @@ import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.BatchMultiSelectBar
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.ImageThumbnail
+import com.pyqcr.ui.component.rememberSwipeSelectionState
+import com.pyqcr.ui.component.swipeSelectCell
+import com.pyqcr.ui.component.swipeSelectContainer
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.util.AlbumStore
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +115,15 @@ fun AlbumViewScreen(
     // Remember the top cell before entering the viewer and put it back when the
     // system Back key returns to this album grid.
     val albumGridState = rememberLazyGridState()
+    val swipeSelection = rememberSwipeSelectionState()
+    val swipeSelect: ((String) -> Unit)? =
+        if (isMultiSelectMode) {
+            { uri ->
+                if (uri !in selectedImageUris) {
+                    selectedImageUris = selectedImageUris + uri
+                }
+            }
+        } else null
     var savedAnchorUri by rememberSaveable { mutableStateOf<String?>(null) }
     var savedAnchorOffset by rememberSaveable { mutableIntStateOf(0) }
     var restoreDone by remember { mutableStateOf(false) }
@@ -360,6 +373,22 @@ fun AlbumViewScreen(
                     onSelectForAi = { batchAction = SearchBatchAction.AI_RATING },
                     onSelectForAiTag = { batchAction = SearchBatchAction.AI_TAG },
                     onAddToAlbum = { batchAction = SearchBatchAction.ADD_TO_ALBUM },
+                    onRemoveFromAlbum = {
+                        val uris = selectedImageUris.toList()
+                        val albumId = openedAlbumId
+                        if (uris.isNotEmpty() && albumId >= 0L) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    uris.forEach { dao.removeItem(albumId, it) }
+                                }
+                                selectedImageUris = emptySet()
+                                isMultiSelectMode = false
+                                snackbarHostState.showSnackbar(
+                                    "Removed ${uris.size} item(s) from album"
+                                )
+                            }
+                        }
+                    },
                     onResize = { batchAction = SearchBatchAction.RESIZE },
                     onRename = { batchAction = SearchBatchAction.RENAME },
                     onAiEdit = { batchAction = SearchBatchAction.AI_EDIT },
@@ -543,12 +572,19 @@ fun AlbumViewScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.White)
+                            .swipeSelectContainer(
+                                state = swipeSelection,
+                                enabled = swipeSelect != null,
+                                onSelect = { swipeSelect?.invoke(it) },
+                                onAutoScroll = { delta -> albumGridState.scrollBy(delta) }
+                            )
                     ) {
                         items(openedItems, key = { it.uri }) { item ->
                             val isSelected = item.uri in selectedImageUris
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
+                                    .swipeSelectCell(swipeSelection, item.uri)
                                     .combinedClickable(
                                         onClick = {
                                             if (isMultiSelectMode) {
