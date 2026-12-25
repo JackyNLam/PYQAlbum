@@ -73,6 +73,9 @@ fun AlbumViewScreen(
 
     val albums by dao.getAllAlbums().collectAsState(initial = emptyList())
     val allItems by dao.getAllAlbumItems().collectAsState(initial = emptyList())
+    val allTaggedUris by app.database.tagDao().getAllTaggedImageUris()
+        .collectAsState(initial = emptyList())
+    val taggedUriSet = remember(allTaggedUris) { allTaggedUris.toSet() }
 
     var images by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -209,21 +212,34 @@ fun AlbumViewScreen(
         showRenameDialog = true
     }
 
-    fun exportTo(destDir: java.io.File?, treeUri: android.net.Uri?) {
+    var pendingExportAlbumFolder by remember { mutableStateOf<String?>(null) }
+
+    fun exportTo(destDir: java.io.File?, treeUri: android.net.Uri?, albumFolderName: String?) {
         val uris = openedUris
         if (uris.isEmpty()) {
             scope.launch { snackbarHostState.showSnackbar("Album is empty") }
             return
         }
+        val safeFolder = albumFolderName?.trim()?.takeIf { it.isNotEmpty() }
+            ?.replace("/", "_")?.replace("\\", "_")
+        val targetDir = if (destDir != null && safeFolder != null) {
+            java.io.File(destDir, safeFolder)
+        } else {
+            destDir
+        }
+        val safSubDir = if (targetDir == null) safeFolder else null
         scope.launch {
             val results = withContext(Dispatchers.IO) {
-                FileOperationHelper.batchCopyViaFiles(context, uris, destDir, treeUri)
+                FileOperationHelper.batchCopyViaFiles(
+                    context, uris, targetDir, treeUri, safSubDir = safSubDir
+                )
             }
             val ok = results.count { it.second.success }
             withContext(Dispatchers.IO) {
                 repository.refreshImagesFromMediaStore()
             }
-            val targetName = destDir?.name
+            val targetName = safeFolder
+                ?: targetDir?.name
                 ?: treeUri?.lastPathSegment?.substringAfterLast(':')?.ifBlank { "selected folder" }
                 ?: "selected folder"
             snackbarHostState.showSnackbar("Exported $ok/${uris.size} item(s) to \"$targetName\"")
@@ -241,7 +257,8 @@ fun AlbumViewScreen(
                 )
             } catch (_: Exception) {
             }
-            exportTo(null, uri)
+            exportTo(null, uri, pendingExportAlbumFolder)
+            pendingExportAlbumFolder = null
         }
     }
 
@@ -562,7 +579,8 @@ fun AlbumViewScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     backgroundColor = Color.White,
                                     rating = item.rating,
-                                    aiScore = item.aiScore
+                                    aiScore = item.aiScore,
+                                    tagged = item.uri in taggedUriSet
                                 )
                                 if (isMultiSelectMode) {
                                     Box(
@@ -686,10 +704,11 @@ fun AlbumViewScreen(
             onDismiss = { showExportDialog = false },
             onPickFolder = { dir ->
                 showExportDialog = false
-                exportTo(dir, null)
+                exportTo(dir, null, openedAlbum?.name)
             },
             onPickSystem = {
                 showExportDialog = false
+                pendingExportAlbumFolder = openedAlbum?.name
                 treeLauncher.launch(null)
             }
         )

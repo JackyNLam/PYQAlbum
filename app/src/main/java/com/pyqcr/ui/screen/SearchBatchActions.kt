@@ -11,14 +11,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pyqcr.PyqCrApp
 import com.pyqcr.ai.AiEditSelectionStore
+import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
@@ -83,6 +93,21 @@ fun SearchBatchActionHost(
 
     var showTag by remember { mutableStateOf(false) }
     var tagName by remember { mutableStateOf("") }
+    var tagDialogMode by remember { mutableStateOf("add") }
+    var selectedImageTags by remember { mutableStateOf<List<TagEntity>>(emptyList()) }
+    val allTags by (context.applicationContext as PyqCrApp).database.tagDao()
+        .getAllTags().collectAsState(initial = emptyList())
+
+    LaunchedEffect(showTag, uris) {
+        selectedImageTags = if (showTag) {
+            withContext(Dispatchers.IO) {
+                (context.applicationContext as PyqCrApp).database.tagDao()
+                    .getTagsForImages(uris)
+            }
+        } else {
+            emptyList()
+        }
+    }
     var showRate by remember { mutableStateOf(false) }
     var ratingValue by remember { mutableStateOf(0f) }
     var showResize by remember { mutableStateOf(false) }
@@ -303,6 +328,7 @@ fun SearchBatchActionHost(
         when (chosen) {
             SearchBatchAction.TAG -> {
                 tagName = ""
+                tagDialogMode = "add"
                 showTag = true
             }
             SearchBatchAction.RATE -> {
@@ -371,24 +397,88 @@ fun SearchBatchActionHost(
             onDismissRequest = { showTag = false; onConsumed() },
             title = { Text("Tag ${uris.size} item(s)") },
             text = {
-                OutlinedTextField(
-                    value = tagName,
-                    onValueChange = { tagName = it },
-                    singleLine = true,
-                    label = { Text("Tag name") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = tagDialogMode == "add",
+                            onClick = { tagDialogMode = "add" },
+                            label = { Text("Add Tag") }
+                        )
+                        FilterChip(
+                            selected = tagDialogMode == "remove",
+                            onClick = { tagDialogMode = "remove" },
+                            label = { Text("Remove Tag") }
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (tagDialogMode == "add") {
+                        Text("Choose existing tag or create a new one:")
+                        Spacer(Modifier.height(8.dp))
+                        if (allTags.isNotEmpty()) {
+                            LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                                items(allTags) { tag ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            uris.forEach { uri ->
+                                                viewModel.addTagToImage(uri, tag.name)
+                                            }
+                                            notify("Tagged ${uris.size} item(s) \"${tag.name}\"")
+                                            showTag = false
+                                            onConsumed()
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    ) { Text(tag.name) }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        OutlinedTextField(
+                            value = tagName,
+                            onValueChange = { tagName = it },
+                            singleLine = true,
+                            label = { Text("New tag name") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        if (selectedImageTags.isNotEmpty()) {
+                            LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                                items(selectedImageTags, key = { it.id }) { tag ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.batchRemoveTagsFromImages(uris, tag.name)
+                                            notify("Removed \"${tag.name}\" from ${uris.size} item(s)")
+                                            showTag = false
+                                            onConsumed()
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    ) { Text(tag.name) }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "No tags on the selected item(s)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(
-                    enabled = tagName.isNotBlank(),
-                    onClick = {
-                        uris.forEach { viewModel.addTagToImage(it, tagName.trim()) }
-                        notify("Tagged ${uris.size} item(s) \"${tagName.trim()}\"")
-                        showTag = false
-                        onConsumed()
-                    }
-                ) { Text("Apply") }
+                if (tagDialogMode == "add") {
+                    TextButton(
+                        enabled = tagName.isNotBlank(),
+                        onClick = {
+                            val name = tagName.trim()
+                            uris.forEach { viewModel.addTagToImage(it, name) }
+                            notify("Tagged ${uris.size} item(s) \"$name\"")
+                            showTag = false
+                            onConsumed()
+                        }
+                    ) { Text("Apply") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showTag = false; onConsumed() }) { Text("Cancel") }

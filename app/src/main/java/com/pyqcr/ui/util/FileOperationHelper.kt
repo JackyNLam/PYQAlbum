@@ -410,7 +410,13 @@ object FileOperationHelper {
      * Tries MediaStore insert (zero-permission for Download/Pictures/DCIM/Movies),
      * then File I/O (legacy/All-files-access), then SAF (any pickable folder).
      */
-    suspend fun copyImage(context: Context, sourceUri: String, destDir: File?, treeUri: Uri?): FileOpResult {
+    suspend fun copyImage(
+        context: Context,
+        sourceUri: String,
+        destDir: File?,
+        treeUri: Uri?,
+        safSubDir: String? = null
+    ): FileOpResult {
         // Never touch a source we cannot actually read: reporting a copy (and,
         // for a move, deleting the original) after an unreadable source would
         // be exactly the "the app deleted my photo" data-loss case.
@@ -419,7 +425,11 @@ object FileOperationHelper {
         }
         // Strategy 1: MediaStore RELATIVE_PATH (zero-permission for standard collections).
         // Try destDir first, then tree URI — covers SAF sidebar picks where destDir is null.
-        val relPath = resolveMediaStorePath(destDir) ?: resolveMediaStorePathFromTreeUri(treeUri)
+        var relPath = resolveMediaStorePath(destDir) ?: resolveMediaStorePathFromTreeUri(treeUri)
+        if (relPath != null && !safSubDir.isNullOrBlank()) {
+            val subName = safSubDir.replace("/", "_").replace("\\", "_")
+            relPath = relPath.trimEnd('/') + "/" + subName + "/"
+        }
         if (relPath != null) {
             val r = copyViaMediaStore(context, sourceUri, relPath)
             if (r.success) return r
@@ -433,7 +443,7 @@ object FileOperationHelper {
         }
         // Strategy 3: SAF fallback (any pickable folder)
         if (treeUri != null) {
-            return copyViaSaf(context, sourceUri, treeUri, destDir)
+            return copyViaSaf(context, sourceUri, treeUri, destDir, safSubDir)
         }
         return FileOpResult(false, null, "No writable destination folder")
     }
@@ -611,7 +621,8 @@ object FileOperationHelper {
         context: Context,
         sourceUri: String,
         treeUri: Uri,
-        destDir: File? = null
+        destDir: File? = null,
+        safSubDir: String? = null
     ): FileOpResult =
         withContext(Dispatchers.IO) {
             try {
@@ -624,11 +635,23 @@ object FileOperationHelper {
                 // The grant may cover a whole tree (one prompt per top-level
                 // folder), so walk down to the actual destination folder instead
                 // of always writing into the tree root.
-                val dirDocId = resolveSafDirDocumentId(context, treeUri, destDir)
+                var dirDocId = resolveSafDirDocumentId(context, treeUri, destDir)
                 if (dirDocId.isBlank()) {
                     return@withContext FileOpResult(
                         false, null, "The granted folder could not be opened — nothing was moved"
                     )
+                }
+                if (!safSubDir.isNullOrBlank()) {
+                    val subName = safSubDir.replace("/", "_").replace("\\", "_")
+                    val childId = findSafChildDocumentId(context, treeUri, dirDocId, subName)
+                        ?: createSafChildDir(context, treeUri, dirDocId, subName)
+                    if (childId == null) {
+                        return@withContext FileOpResult(
+                            false, null,
+                            "Cannot create folder \"$subName\" in the chosen location — nothing was copied"
+                        )
+                    }
+                    dirDocId = childId
                 }
                 val dirDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, dirDocId)
                 val availableName = findAvailableSafName(context, treeUri, dirDocId, fileName)
@@ -1242,10 +1265,11 @@ object FileOperationHelper {
         sourceUris: List<String>,
         destDir: File?,
         treeUri: Uri? = null,
+        safSubDir: String? = null,
         onFileResult: (String, FileOpResult) -> Unit = { _, _ -> }
     ): List<Pair<String, FileOpResult>> = withContext(Dispatchers.IO) {
         sourceUris.map { uri ->
-            val r = copyImage(context, uri, destDir, treeUri)
+            val r = copyImage(context, uri, destDir, treeUri, safSubDir)
             onFileResult(uri, r)
             uri to r
         }
