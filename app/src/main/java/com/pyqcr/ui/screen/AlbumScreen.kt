@@ -218,6 +218,11 @@ fun AlbumScreen(
     var selectedViewLayout by rememberSaveable { mutableStateOf(ViewLayout.GRID) }
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTagName by rememberSaveable { mutableStateOf<String?>(null) }
+    val folderListGridState = rememberLazyGridState()
+    val tagListGridState = rememberLazyGridState()
+    val tagImagesGridState = rememberLazyGridState()
+    val binFoldersGridState = rememberLazyGridState()
+    val binItemsGridState = rememberLazyGridState()
 
     // Multi-select state
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -2543,7 +2548,9 @@ fun AlbumScreen(
                                 }
                                 byName.values.toList()
                             }
+                            Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
+                                state = folderListGridState,
                                 columns = GridCells.Fixed(2),
                                 contentPadding = PaddingValues(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2625,6 +2632,8 @@ fun AlbumScreen(
                                         }
                                     }
                                 }
+                            }
+                            GridScrollBar(folderListGridState)
                             }
                         } else {
                             // Step 2: Show images + videos for the selected folder.
@@ -2713,7 +2722,9 @@ fun AlbumScreen(
                     BrowseMode.TAG -> {
                         if (selectedTagName == null) {
                             // Show tag list as a grid
+                            Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
+                                state = tagListGridState,
                                 columns = GridCells.Fixed(3),
                                 contentPadding = PaddingValues(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2757,6 +2768,8 @@ fun AlbumScreen(
                                     }
                                 }
                             }
+                            GridScrollBar(tagListGridState)
+                            }
                         } else {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 // Back button row
@@ -2787,7 +2800,9 @@ fun AlbumScreen(
                                         )
                                     }
                                 } else {
+                                    Box(modifier = Modifier.fillMaxSize()) {
                                     LazyVerticalGrid(
+                                        state = tagImagesGridState,
                                         columns = GridCells.Fixed(3),
                                         contentPadding = PaddingValues(2.dp),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -2903,6 +2918,8 @@ fun AlbumScreen(
                                             }
                                         }
                                     }
+                                    GridScrollBar(tagImagesGridState)
+                                    }
                                 }
                             }
                         }
@@ -2933,7 +2950,9 @@ fun AlbumScreen(
                                     .toList()
                                     .sortedBy { it.first }
                             }
+                            Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
+                                state = binFoldersGridState,
                                 columns = GridCells.Fixed(3),
                                 contentPadding = PaddingValues(2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -2951,13 +2970,17 @@ fun AlbumScreen(
                                     )
                                 }
                             }
+                            GridScrollBar(binFoldersGridState)
+                            }
                         } else {
                             val binFolderItems = remember(trashedMedia, binFolder) {
                                 trashedMedia.filter {
                                     it.folderName.ifBlank { "Unknown" } == binFolder
                                 }
                             }
+                            Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
+                                state = binItemsGridState,
                                 columns = GridCells.Fixed(3),
                                 contentPadding = PaddingValues(2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -3049,6 +3072,8 @@ fun AlbumScreen(
                                         }
                                     }
                                 }
+                            }
+                            GridScrollBar(binItemsGridState)
                             }
                         }
 
@@ -3861,108 +3886,11 @@ private fun ImageGridView(
         }
 
         // Thumb-style scroll bar — only visible while the grid is being scrolled.
-        GridScrollBar(
-            viewLayout = viewLayout,
-            gridState = gridState,
-            waterfallState = waterfallState,
-            justifiedState = justifiedState
-        )
-    }
-}
-
-/**
- * Thin floating scroll indicator for the image grids. It follows the active
- * scroll state, slides with the content and fades out shortly after the
- * gesture ends, so it helps orientation without cluttering the photos.
- */
-@Composable
-private fun GridScrollBar(
-    viewLayout: ViewLayout,
-    gridState: LazyGridState,
-    waterfallState: LazyStaggeredGridState,
-    justifiedState: LazyListState
-) {
-    var visible by remember { mutableStateOf(false) }
-
-    val metrics = remember(viewLayout) {
-        derivedStateOf {
-            when (viewLayout) {
-                ViewLayout.GRID -> {
-                    val info = gridState.layoutInfo
-                    Triple(
-                        info.visibleItemsInfo.firstOrNull()?.index ?: 0,
-                        info.visibleItemsInfo.size,
-                        info.totalItemsCount
-                    )
-                }
-                ViewLayout.WATERFALL -> {
-                    val info = waterfallState.layoutInfo
-                    Triple(
-                        info.visibleItemsInfo.firstOrNull()?.index ?: 0,
-                        info.visibleItemsInfo.size,
-                        info.totalItemsCount
-                    )
-                }
-                ViewLayout.JUSTIFIED -> {
-                    val info = justifiedState.layoutInfo
-                    Triple(
-                        info.visibleItemsInfo.firstOrNull()?.index ?: 0,
-                        info.visibleItemsInfo.size,
-                        info.totalItemsCount
-                    )
-                }
-            }
+        when (viewLayout) {
+            ViewLayout.GRID -> GridScrollBar(gridState)
+            ViewLayout.WATERFALL -> StaggeredGridScrollBar(waterfallState)
+            ViewLayout.JUSTIFIED -> ListScrollBar(justifiedState)
         }
-    }
-
-    LaunchedEffect(viewLayout) {
-        val scrolling = when (viewLayout) {
-            ViewLayout.GRID -> snapshotFlow { gridState.isScrollInProgress }
-            ViewLayout.WATERFALL -> snapshotFlow { waterfallState.isScrollInProgress }
-            ViewLayout.JUSTIFIED -> snapshotFlow { justifiedState.isScrollInProgress }
-        }
-        scrolling.collect { inProgress ->
-            if (inProgress) {
-                visible = true
-            } else {
-                delay(900)
-                visible = false
-            }
-        }
-    }
-
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "scrollBarAlpha"
-    )
-    if (alpha <= 0.01f) return
-
-    val (firstIndex, visibleCount, totalCount) = metrics.value
-    if (totalCount <= 0 || visibleCount <= 0) return
-
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val thumbFraction = (visibleCount.toFloat() / totalCount).coerceIn(0.06f, 1f)
-        val thumbHeight = maxHeight * thumbFraction
-        val maxTop = maxHeight - thumbHeight
-        val progress = if (totalCount > visibleCount) {
-            (firstIndex.toFloat() / (totalCount - visibleCount)).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-        Box(
-            modifier = Modifier
-                // Anchored to the TOP of the grid: offset() is applied from the
-                // aligned position, so CenterEnd would start the thumb halfway
-                // down the screen at scroll position 0.
-                .align(Alignment.TopEnd)
-                .offset(y = maxTop * progress)
-                .padding(end = 3.dp)
-                .width(5.dp)
-                .height(thumbHeight)
-                .clip(RoundedCornerShape(50))
-                .background(Color(0xFF1A1A1A).copy(alpha = 0.55f * alpha))
-        )
     }
 }
 

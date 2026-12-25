@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +46,7 @@ import com.pyqcr.data.repository.AlbumRepository
 import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.BatchMultiSelectBar
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
+import com.pyqcr.ui.component.GridScrollBar
 import com.pyqcr.ui.component.ImageThumbnail
 import com.pyqcr.ui.component.rememberSwipeSelectionState
 import com.pyqcr.ui.component.swipeSelectCell
@@ -52,6 +54,8 @@ import com.pyqcr.ui.component.swipeSelectContainer
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.util.AlbumStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -115,6 +119,7 @@ fun AlbumViewScreen(
     // Remember the top cell before entering the viewer and put it back when the
     // system Back key returns to this album grid.
     val albumGridState = rememberLazyGridState()
+    val albumListGridState = rememberLazyGridState()
     val swipeSelection = rememberSwipeSelectionState()
     val swipeSelect: ((String) -> Unit)? =
         if (isMultiSelectMode) {
@@ -126,35 +131,74 @@ fun AlbumViewScreen(
         } else null
     var savedAnchorUri by rememberSaveable { mutableStateOf<String?>(null) }
     var savedAnchorOffset by rememberSaveable { mutableIntStateOf(0) }
-    var restoreDone by remember { mutableStateOf(false) }
+    // True while the grid should return to the saved anchor (set when a photo
+    // is opened, cleared once the restore scroll ran). Remembered across the
+    // viewer navigation, and only cleared after the anchor was actually found
+    // — the library can still be loading when the album grid returns.
+    var pendingRestore by rememberSaveable { mutableStateOf(false) }
+
+    fun currentGridAnchor(): Pair<String, Int>? {
+        val item = albumGridState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.key is String } ?: return null
+        return (item.key as String) to (-item.offset.y).coerceAtLeast(0)
+    }
 
     fun captureAnchor() {
-        val item = albumGridState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.key is String } ?: return
-        savedAnchorUri = item.key as String
-        savedAnchorOffset = (-item.offset.y).coerceAtLeast(0)
+        val anchor = currentGridAnchor() ?: return
+        savedAnchorUri = anchor.first
+        savedAnchorOffset = anchor.second
+        pendingRestore = true
     }
 
     fun closeAlbum() {
         isMultiSelectMode = false
         selectedImageUris = emptySet()
         batchAction = null
+        pendingRestore = false
         openedAlbumId = -1L
     }
 
-    LaunchedEffect(openedAlbumId, openedItems.size, savedAnchorUri, restoreDone) {
-        if (restoreDone) return@LaunchedEffect
-        val anchor = savedAnchorUri
-        if (anchor == null) {
-            restoreDone = true
+    // Keep the anchor in step with what is on screen while browsing the album,
+    // so returning from the viewer does not depend on the click callback alone.
+    LaunchedEffect(openedAlbum?.id, pendingRestore) {
+        if (openedAlbum == null || pendingRestore) return@LaunchedEffect
+        snapshotFlow { currentGridAnchor() }
+            .distinctUntilChanged()
+            .collect { anchor ->
+                if (anchor != null) {
+                    savedAnchorUri = anchor.first
+                    savedAnchorOffset = anchor.second
+                }
+            }
+    }
+
+    LaunchedEffect(
+        openedAlbumId,
+        openedAlbum != null,
+        openedItems,
+        savedAnchorUri,
+        savedAnchorOffset,
+        pendingRestore
+    ) {
+        if (!pendingRestore) return@LaunchedEffect
+        if (openedAlbum == null) return@LaunchedEffect
+        val anchor = savedAnchorUri ?: run {
+            pendingRestore = false
             return@LaunchedEffect
         }
+        // Wait for the anchor's media item to arrive in the library map —
+        // otherwise the index is computed against a partial list (images and
+        // videos load separately) and the grid lands somewhere else.
+        if (anchor in openedUris && !libraryByUri.containsKey(anchor)) return@LaunchedEffect
         if (openedItems.isEmpty()) return@LaunchedEffect
+        // Wait for the album grid itself to be laid out.
+        snapshotFlow { albumGridState.layoutInfo.totalItemsCount }
+            .first { it > 0 }
         val index = openedItems.indexOfFirst { it.uri == anchor }
         if (index >= 0) {
             albumGridState.scrollToItem(index, savedAnchorOffset.coerceAtLeast(0))
         }
-        restoreDone = true
+        pendingRestore = false
     }
 
     BackHandler(enabled = isMultiSelectMode || openedAlbum != null) {
@@ -450,7 +494,9 @@ fun AlbumViewScreen(
                     val itemsByAlbum = remember(allItems) {
                         allItems.groupBy { it.albumId }
                     }
+                    Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
+                        state = albumListGridState,
                         columns = GridCells.Fixed(2),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -469,72 +515,66 @@ fun AlbumViewScreen(
                                     batchAction = null
                                     savedAnchorUri = null
                                     savedAnchorOffset = 0
-                                    restoreDone = false
+                                    pendingRestore = false
                                     openedAlbumId = album.id
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp)
+                                shape = RoundedCornerShape(18.dp)
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(110.dp)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (previewUri != null) {
-                                            ImageThumbnail(
-                                                imageUri = previewUri,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                            )
-                                        } else {
+                                Box(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+                                    if (previewUri != null) {
+                                        ImageThumbnail(
+                                            imageUri = previewUri,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            MaterialTheme.colorScheme.surfaceVariant,
+                                                            MaterialTheme.colorScheme.surface
+                                                        )
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             Icon(
                                                 Icons.Default.Collections,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(40.dp)
+                                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(44.dp)
                                             )
                                         }
-                                        Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                                            IconButton(
-                                                onClick = { cardMenuAlbumId = album.id }
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.MoreVert,
-                                                    contentDescription = "Album menu",
-                                                    tint = Color.White
-                                                )
-                                            }
-                                            DropdownMenu(
-                                                expanded = cardMenuAlbumId == album.id,
-                                                onDismissRequest = { cardMenuAlbumId = -1L }
-                                            ) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Rename album") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            Icons.Default.Edit,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        cardMenuAlbumId = -1L
-                                                        openRenameDialog(album)
-                                                    }
-                                                )
-                                            }
-                                        }
                                     }
-                                    Column(modifier = Modifier.padding(12.dp)) {
+                                    // Dark scrim keeps the name/count readable on any cover.
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(72.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.Transparent,
+                                                        Color.Black.copy(alpha = 0.75f)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
                                         Text(
                                             text = album.name,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -542,12 +582,53 @@ fun AlbumViewScreen(
                                         Text(
                                             text = "$count items",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = Color.White.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.35f))
+                                    ) {
+                                        IconButton(
+                                            onClick = { cardMenuAlbumId = album.id },
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            Icon(
+                                                Icons.Default.MoreVert,
+                                                contentDescription = "Album menu",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = cardMenuAlbumId == album.id,
+                                        onDismissRequest = { cardMenuAlbumId = -1L }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Rename album") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                cardMenuAlbumId = -1L
+                                                openRenameDialog(album)
+                                            }
                                         )
                                     }
                                 }
                             }
                         }
+                    }
+                    GridScrollBar(albumListGridState)
                     }
                 }
             } else {
@@ -563,6 +644,7 @@ fun AlbumViewScreen(
                         )
                     }
                 } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
                         state = albumGridState,
@@ -651,6 +733,8 @@ fun AlbumViewScreen(
                                 }
                             }
                         }
+                    }
+                    GridScrollBar(albumGridState)
                     }
                 }
             }

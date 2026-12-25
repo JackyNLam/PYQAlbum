@@ -3,6 +3,7 @@ package com.pyqcr.ui.screen
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +109,7 @@ private enum class SearchSort(val label: String) {
 private data class AppliedSearch(
     val name: String,
     val folder: String,
+    val albumId: Long?,
     val dateFrom: String,
     val dateTo: String,
     val minSizeMb: String,
@@ -135,6 +138,15 @@ fun SearchScreen(
     val context = LocalContext.current
     val app = context.applicationContext as PyqCrApp
     val repository = remember { AlbumRepository(context, app.database) }
+    val albumDao = remember { app.database.albumDao() }
+    val albumsFlow = remember { albumDao.getAllAlbums() }
+    val albumItemsFlow = remember { albumDao.getAllAlbumItems() }
+    val albums by albumsFlow.collectAsState(initial = emptyList())
+    val albumItems by albumItemsFlow.collectAsState(initial = emptyList())
+    val albumUriSets = remember(albumItems) {
+        albumItems.groupBy { it.albumId }
+            .mapValues { (_, rows) -> rows.map { it.imageUri }.toSet() }
+    }
 
     var images by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -153,6 +165,8 @@ fun SearchScreen(
 
     var nameQuery by remember { mutableStateOf("") }
     var folderQuery by remember { mutableStateOf("") }
+    var selectedAlbumId by remember { mutableStateOf<Long?>(null) }
+    var showAlbumMenu by remember { mutableStateOf(false) }
     var dateFrom by remember { mutableStateOf("") }
     var dateTo by remember { mutableStateOf("") }
     var minSizeMb by remember { mutableStateOf("") }
@@ -186,6 +200,7 @@ fun SearchScreen(
         applied = AppliedSearch(
             name = nameQuery.trim(),
             folder = folderQuery.trim(),
+            albumId = selectedAlbumId,
             dateFrom = dateFrom.trim(),
             dateTo = dateTo.trim(),
             minSizeMb = minSizeMb.trim(),
@@ -198,6 +213,7 @@ fun SearchScreen(
     fun clearFilters() {
         nameQuery = ""
         folderQuery = ""
+        selectedAlbumId = null
         dateFrom = ""
         dateTo = ""
         minSizeMb = ""
@@ -208,6 +224,7 @@ fun SearchScreen(
     }
 
     val hasFilters = nameQuery.isNotBlank() || folderQuery.isNotBlank() ||
+        selectedAlbumId != null ||
         dateFrom.isNotBlank() || dateTo.isNotBlank() || minSizeMb.isNotBlank() ||
         maxSizeMb.isNotBlank() || minRating > 0f || minAiScore > 0f
 
@@ -215,7 +232,11 @@ fun SearchScreen(
         library.map { it.folderName }.distinct().sortedBy { it.lowercase() }
     }
 
-    val results: List<ImageItem> = remember(library, applied, sort) {
+    val selectedAlbum = remember(albums, selectedAlbumId) {
+        albums.firstOrNull { it.id == selectedAlbumId }
+    }
+
+    val results: List<ImageItem> = remember(library, applied, sort, albumUriSets) {
         val query = applied
         if (query == null) {
             emptyList()
@@ -226,9 +247,11 @@ fun SearchScreen(
             val maxBytes = query.maxSizeMb.toFloatOrNull()?.let { it * 1048576f }
             val name = query.name.lowercase()
             val folder = query.folder.lowercase()
+            val albumUriSet = query.albumId?.let { albumUriSets[it] ?: emptySet() }
             val matched = library.filter { item ->
                 (name.isEmpty() || item.displayName.lowercase().contains(name)) &&
                     (folder.isEmpty() || item.folderName.lowercase().contains(folder)) &&
+                    (albumUriSet == null || item.uri in albumUriSet) &&
                     (from == null || item.dateAdded >= from) &&
                     (to == null || item.dateAdded <= to) &&
                     (minBytes == null || item.sizeBytes >= minBytes.toLong()) &&
@@ -408,6 +431,52 @@ fun SearchScreen(
                                     onClick = {
                                         folderQuery = folder
                                         showFolderMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box {
+                        OutlinedTextField(
+                            value = selectedAlbum?.name ?: "",
+                            onValueChange = {},
+                            readOnly = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Album") },
+                            placeholder = { Text("Any album") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Collections, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                Icon(Icons.Default.ExpandMore, contentDescription = "Albums")
+                            }
+                        )
+                        // A read-only field does not open the menu itself, so a
+                        // transparent tap layer sits on top of it.
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable { showAlbumMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showAlbumMenu,
+                            onDismissRequest = { showAlbumMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Any album") },
+                                onClick = {
+                                    selectedAlbumId = null
+                                    showAlbumMenu = false
+                                }
+                            )
+                            albums.forEach { album ->
+                                DropdownMenuItem(
+                                    text = { Text(album.name) },
+                                    onClick = {
+                                        selectedAlbumId = album.id
+                                        showAlbumMenu = false
                                     }
                                 )
                             }

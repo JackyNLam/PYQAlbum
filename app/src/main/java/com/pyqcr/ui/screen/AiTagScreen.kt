@@ -59,7 +59,7 @@ private data class AiTagRunResult(
  * ONLY the tags that already exist in the library. Images with no matching
  * existing tag are skipped (no tag is ever created).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiTagScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -72,6 +72,18 @@ fun AiTagScreen(onBack: () -> Unit) {
     var showApiKey by remember { mutableStateOf(false) }
 
     val existingTags by tagDao.getAllTags().collectAsState(initial = emptyList())
+
+    // Which existing tags the model is allowed to assign (null = never
+    // customised, so every existing tag is allowed).
+    var storedAllowedTags by remember { mutableStateOf(loadAllowedTagNames(context)) }
+    val allExistingTagNames = remember(existingTags) { existingTags.map { it.name }.toSet() }
+    val allowedTagNames = remember(allExistingTagNames, storedAllowedTags) {
+        storedAllowedTags?.intersect(allExistingTagNames) ?: allExistingTagNames
+    }
+    fun updateAllowedTags(newSet: Set<String>) {
+        storedAllowedTags = newSet
+        saveAllowedTagNames(context, newSet)
+    }
 
     var selectedUris by remember { mutableStateOf(AiTagSelectionStore.load(context)) }
     var isRunning by remember { mutableStateOf(false) }
@@ -229,6 +241,69 @@ fun AiTagScreen(onBack: () -> Unit) {
                 }
             }
 
+            // ---- tags the AI is allowed to assign ----
+            if (existingTags.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Tags AI may assign",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${allowedTagNames.size} of ${allExistingTagNames.size} allowed",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { updateAllowedTags(allExistingTagNames) },
+                                    enabled = !isRunning
+                                ) { Text("All") }
+                                TextButton(
+                                    onClick = { updateAllowedTags(emptySet()) },
+                                    enabled = !isRunning
+                                ) { Text("None") }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Unchecked tags are hidden from the model — it can only assign the checked ones.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                existingTags.forEach { tag ->
+                                    val checked = tag.name in allowedTagNames
+                                    FilterChip(
+                                        selected = checked,
+                                        onClick = {
+                                            val next = if (checked) {
+                                                allowedTagNames - tag.name
+                                            } else {
+                                                allowedTagNames + tag.name
+                                            }
+                                            updateAllowedTags(next)
+                                        },
+                                        enabled = !isRunning,
+                                        label = { Text(tag.name) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- selected count + run ----
             item {
                 Text(
@@ -258,6 +333,11 @@ fun AiTagScreen(onBack: () -> Unit) {
                             Toast.makeText(context, "Please select images", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
+                        val allowedForRun = allowedTagNames
+                        if (allowedForRun.isEmpty()) {
+                            Toast.makeText(context, "Select at least one tag AI may assign", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
                         saveTagConfig(context, trimmedEndpoint, apiKey, modelName)
 
                         results = emptyList()
@@ -277,8 +357,13 @@ fun AiTagScreen(onBack: () -> Unit) {
                                     appendLog(listOf("❌ No existing tags in the library"))
                                     return@launch
                                 }
-                                val existingNames = tags.map { it.name }
-                                appendLog(listOf("=== AI Tag started ===", "Images: ${uris.size}, existing tags: ${existingNames.size}"))
+                                val existingNames = tags.map { it.name }.filter { it in allowedForRun }
+                                if (existingNames.isEmpty()) {
+                                    status = "No allowed tags — nothing to apply"
+                                    appendLog(listOf("❌ No allowed tags chosen (or none exist anymore)"))
+                                    return@launch
+                                }
+                                appendLog(listOf("=== AI Tag started ===", "Images: ${uris.size}, allowed tags: ${existingNames.size}"))
 
                                 for ((idx, uri) in uris.withIndex()) {
                                     ensureActive()
@@ -368,7 +453,8 @@ fun AiTagScreen(onBack: () -> Unit) {
                             }
                         }
                     },
-                    enabled = !isRunning && selectedUris.isNotEmpty() && existingTags.isNotEmpty(),
+                    enabled = !isRunning && selectedUris.isNotEmpty() &&
+                        existingTags.isNotEmpty() && allowedTagNames.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (isRunning) {
@@ -560,6 +646,7 @@ private const val TAG_CONFIG_PREFS = "pyqcr_ai_tag_config"
 private const val TAG_FALLBACK_PREFS = "pyqcr_ai_tag_fallback"
 private const val KEY_ENDPOINT = "endpoint"
 private const val KEY_MODEL = "model"
+private const val KEY_ALLOWED_TAGS = "allowed_tags"
 private const val SECURE_PREFS = "pyqcr_secure_prefs"
 private const val KEY_TAG_API_KEY = "openai_compatible_api_key"
 
@@ -587,6 +674,20 @@ private fun loadTagEndpoint(context: Context): String =
 private fun loadTagModel(context: Context): String =
     context.getSharedPreferences(TAG_CONFIG_PREFS, Context.MODE_PRIVATE)
         .getString(KEY_MODEL, "") ?: ""
+
+/** Saved allowed-tag selection, or null when the user never customised it. */
+private fun loadAllowedTagNames(context: Context): Set<String>? {
+    val prefs = context.getSharedPreferences(TAG_CONFIG_PREFS, Context.MODE_PRIVATE)
+    if (!prefs.contains(KEY_ALLOWED_TAGS)) return null
+    return prefs.getStringSet(KEY_ALLOWED_TAGS, emptySet())?.toSet() ?: emptySet()
+}
+
+private fun saveAllowedTagNames(context: Context, names: Set<String>) {
+    context.getSharedPreferences(TAG_CONFIG_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putStringSet(KEY_ALLOWED_TAGS, names.toSet())
+        .apply()
+}
 
 private fun loadTagApiKey(context: Context): String {
     return try {

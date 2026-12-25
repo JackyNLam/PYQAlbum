@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
@@ -15,6 +16,7 @@ import com.pyqcr.PyqCrApp
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.GridScrollBar
 import com.pyqcr.ui.component.ImageThumbnail
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -38,6 +40,8 @@ fun TagScreen(
     var tags by remember { mutableStateOf<List<TagEntity>>(emptyList()) }
     var selectedTag by remember { mutableStateOf<TagEntity?>(null) }
     var tagImages by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
+    val tagListGridState = rememberLazyGridState()
+    val tagImagesGridState = rememberLazyGridState()
 
     LaunchedEffect(Unit) {
         // Prune tags that no longer have images before showing the list —
@@ -64,45 +68,49 @@ fun TagScreen(
     ) { paddingValues ->
         if (selectedTag == null) {
             // Show tag list
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-            ) {
-                items(tags) { tag ->
-                    ElevatedCard(
-                        onClick = { selectedTag = tag },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = tag.name,
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+            Box(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
+                LazyVerticalGrid(
+                    state = tagListGridState,
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(tags) { tag ->
+                        ElevatedCard(
+                            onClick = { selectedTag = tag },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tag.name,
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                     }
                 }
+                GridScrollBar(tagListGridState)
             }
         } else {
             // Show images for selected tag
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-            ) {
-                items(tagImages, key = { it.uri }) { image ->
-                    ImageThumbnail(
-                        imageUri = image.uri,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            Box(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
+                LazyVerticalGrid(
+                    state = tagImagesGridState,
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(tagImages, key = { it.uri }) { image ->
+                        ImageThumbnail(
+                            imageUri = image.uri,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
+                GridScrollBar(tagImagesGridState)
             }
 
             LaunchedEffect(selectedTag) {
