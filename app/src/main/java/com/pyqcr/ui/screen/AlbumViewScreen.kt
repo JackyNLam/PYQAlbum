@@ -86,13 +86,20 @@ fun AlbumViewScreen(
     val taggedUriSet = remember(allTaggedUris) { allTaggedUris.toSet() }
 
     var images by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
+    var imagesLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        repository.getAllImages().collect { images = it }
+        repository.getAllImages().collect {
+            images = it
+            imagesLoaded = true
+        }
     }
     var videos by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
+    var videosLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         videos = withContext(Dispatchers.IO) { repository.getFolderVideos(null) }
+        videosLoaded = true
     }
+    val libraryReady = imagesLoaded && videosLoaded
     val libraryByUri = remember(images, videos) {
         (images + videos).associateBy { it.uri }
     }
@@ -131,11 +138,12 @@ fun AlbumViewScreen(
         } else null
     var savedAnchorUri by rememberSaveable { mutableStateOf<String?>(null) }
     var savedAnchorOffset by rememberSaveable { mutableIntStateOf(0) }
-    // True while the grid should return to the saved anchor (set when a photo
-    // is opened, cleared once the restore scroll ran). Remembered across the
-    // viewer navigation, and only cleared after the anchor was actually found
-    // — the library can still be loading when the album grid returns.
-    var pendingRestore by rememberSaveable { mutableStateOf(false) }
+    // Per-composition restore gate (NOT rememberSaveable): it must reset every
+    // time AlbumViewScreen leaves and re-enters composition, i.e. on every
+    // return from the full-screen viewer. A saved flag would be consumed by the
+    // outgoing composition while the viewer is still animating in, leaving the
+    // returned grid with no anchor restore at all.
+    var restoreDone by remember { mutableStateOf(false) }
 
     fun currentGridAnchor(): Pair<String, Int>? {
         val item = albumGridState.layoutInfo.visibleItemsInfo
@@ -147,21 +155,24 @@ fun AlbumViewScreen(
         val anchor = currentGridAnchor() ?: return
         savedAnchorUri = anchor.first
         savedAnchorOffset = anchor.second
-        pendingRestore = true
     }
 
     fun closeAlbum() {
         isMultiSelectMode = false
         selectedImageUris = emptySet()
         batchAction = null
-        pendingRestore = false
+        savedAnchorUri = null
+        savedAnchorOffset = 0
+        restoreDone = false
         openedAlbumId = -1L
     }
 
     // Keep the anchor in step with what is on screen while browsing the album,
     // so returning from the viewer does not depend on the click callback alone.
-    LaunchedEffect(openedAlbum?.id, pendingRestore) {
-        if (openedAlbum == null || pendingRestore) return@LaunchedEffect
+    // Paused until the return-restore finished — otherwise the half-loaded grid
+    // after coming back could overwrite the saved anchor before it is applied.
+    LaunchedEffect(openedAlbum?.id, restoreDone) {
+        if (openedAlbum == null || !restoreDone) return@LaunchedEffect
         snapshotFlow { currentGridAnchor() }
             .distinctUntilChanged()
             .collect { anchor ->
@@ -173,32 +184,35 @@ fun AlbumViewScreen(
     }
 
     LaunchedEffect(
-        openedAlbumId,
-        openedAlbum != null,
+        openedAlbum?.id,
+        openedUris,
         openedItems,
+        libraryReady,
         savedAnchorUri,
         savedAnchorOffset,
-        pendingRestore
+        restoreDone
     ) {
-        if (!pendingRestore) return@LaunchedEffect
+        if (restoreDone) return@LaunchedEffect
         if (openedAlbum == null) return@LaunchedEffect
-        val anchor = savedAnchorUri ?: run {
-            pendingRestore = false
+        // Images (Room flow) and videos (MediaStore query) load separately;
+        // restoring against a partial list shifts every index once the other
+        // half arrives. Wait for both sources, then for the album's Room rows.
+        if (!libraryReady) return@LaunchedEffect
+        if (openedUris.isEmpty()) return@LaunchedEffect
+        val anchor = savedAnchorUri
+        if (anchor == null) {
+            restoreDone = true
             return@LaunchedEffect
         }
-        // Wait for the anchor's media item to arrive in the library map —
-        // otherwise the index is computed against a partial list (images and
-        // videos load separately) and the grid lands somewhere else.
-        if (anchor in openedUris && !libraryByUri.containsKey(anchor)) return@LaunchedEffect
-        if (openedItems.isEmpty()) return@LaunchedEffect
-        // Wait for the album grid itself to be laid out.
-        snapshotFlow { albumGridState.layoutInfo.totalItemsCount }
-            .first { it > 0 }
         val index = openedItems.indexOfFirst { it.uri == anchor }
         if (index >= 0) {
+            // Wait for the grid to be laid out with ALL opened items (not just
+            // the first partial batch) before scrolling to the anchor.
+            snapshotFlow { albumGridState.layoutInfo.totalItemsCount }
+                .first { it >= openedItems.size }
             albumGridState.scrollToItem(index, savedAnchorOffset.coerceAtLeast(0))
         }
-        pendingRestore = false
+        restoreDone = true
     }
 
     BackHandler(enabled = isMultiSelectMode || openedAlbum != null) {
@@ -515,7 +529,7 @@ fun AlbumViewScreen(
                                     batchAction = null
                                     savedAnchorUri = null
                                     savedAnchorOffset = 0
-                                    pendingRestore = false
+                                    restoreDone = false
                                     openedAlbumId = album.id
                                 },
                                 modifier = Modifier.fillMaxWidth(),
