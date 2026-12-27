@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -20,12 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,10 +51,13 @@ import com.pyqcr.ui.component.BatchMultiSelectBar
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.GridScrollBar
 import com.pyqcr.ui.component.ImageThumbnail
+import com.pyqcr.ui.component.SwipeSelectionState
 import com.pyqcr.ui.component.rememberSwipeSelectionState
 import com.pyqcr.ui.component.swipeSelectCell
 import com.pyqcr.ui.component.swipeSelectContainer
 import com.pyqcr.ui.util.FileOperationHelper
+import com.pyqcr.ui.viewmodel.FolderSortMode
+import com.pyqcr.ui.viewmodel.GroupByMode
 import com.pyqcr.util.AlbumStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -116,6 +122,60 @@ fun AlbumViewScreen(
         openedUris.mapNotNull { libraryByUri[it] }
     }
     val albumUris = remember(openedItems) { openedItems.map { it.uri } }
+
+    // Sort + Group by inside an album — same options and grouping rules as the
+    // folder view, with Album View's own persisted preferences.
+    val sortPrefs = remember { context.getSharedPreferences("pyqcr_sort", 0) }
+    var albumSortMode by remember {
+        mutableStateOf(
+            try {
+                FolderSortMode.valueOf(
+                    sortPrefs.getString("album_view_sort_mode", FolderSortMode.MODIFIED_DATE_DESC.name)!!
+                )
+            } catch (e: Exception) {
+                FolderSortMode.MODIFIED_DATE_DESC
+            }
+        )
+    }
+    var groupByMode by remember {
+        mutableStateOf(
+            try {
+                GroupByMode.valueOf(
+                    sortPrefs.getString("album_view_group_by_mode", GroupByMode.NONE.name)!!
+                )
+            } catch (e: Exception) {
+                GroupByMode.NONE
+            }
+        )
+    }
+    LaunchedEffect(albumSortMode) {
+        sortPrefs.edit().putString("album_view_sort_mode", albumSortMode.name).apply()
+    }
+    LaunchedEffect(groupByMode) {
+        sortPrefs.edit().putString("album_view_group_by_mode", groupByMode.name).apply()
+    }
+
+    val sortedItems = remember(openedItems, albumSortMode) {
+        when (albumSortMode) {
+            FolderSortMode.MODIFIED_DATE_DESC -> openedItems.sortedByDescending { it.dateAdded }
+            FolderSortMode.MODIFIED_DATE_ASC -> openedItems.sortedBy { it.dateAdded }
+            FolderSortMode.NAME_ASC -> openedItems.sortedBy { it.displayName.lowercase() }
+            FolderSortMode.NAME_DESC -> openedItems.sortedByDescending { it.displayName.lowercase() }
+            FolderSortMode.USER_RATING_DESC -> openedItems.sortedByDescending { it.rating }
+            FolderSortMode.USER_RATING_ASC -> openedItems.sortedBy { it.rating }
+            FolderSortMode.AI_SCORE_DESC -> openedItems.sortedByDescending { it.aiScore ?: 0f }
+            FolderSortMode.AI_SCORE_ASC -> openedItems.sortedBy { it.aiScore ?: 0f }
+        }
+    }
+    val albumGroups = remember(sortedItems, groupByMode) {
+        groupImagesByMode(sortedItems, groupByMode)
+    }
+    val isGrouped = groupByMode != GroupByMode.NONE && albumGroups.isNotEmpty()
+    // Display order (grouped grids reorder items) — also the viewer swipe order.
+    val displayItems = remember(sortedItems, albumGroups, isGrouped) {
+        if (isGrouped) albumGroups.flatMap { it.value } else sortedItems
+    }
+    val displayUris = remember(displayItems) { displayItems.map { it.uri } }
 
     // Batch selection inside an album — the same long-press / toggle flow as
     // the folder view.
@@ -187,6 +247,8 @@ fun AlbumViewScreen(
         openedAlbum?.id,
         openedUris,
         openedItems,
+        displayItems,
+        isGrouped,
         libraryReady,
         savedAnchorUri,
         savedAnchorOffset,
@@ -204,12 +266,30 @@ fun AlbumViewScreen(
             restoreDone = true
             return@LaunchedEffect
         }
-        val index = openedItems.indexOfFirst { it.uri == anchor }
+        val index = if (isGrouped) {
+            // Grouped grid: every group contributes one header row before its
+            // images, so walk the groups to find the lazy index.
+            var running = 0
+            var found = -1
+            for ((_, groupImages) in albumGroups) {
+                running++ // header row
+                val i = groupImages.indexOfFirst { it.uri == anchor }
+                if (i >= 0) {
+                    found = running + i
+                    break
+                }
+                running += groupImages.size
+            }
+            found
+        } else {
+            displayItems.indexOfFirst { it.uri == anchor }
+        }
         if (index >= 0) {
-            // Wait for the grid to be laid out with ALL opened items (not just
-            // the first partial batch) before scrolling to the anchor.
+            // Wait for the grid to be laid out with ALL items (not just the
+            // first partial batch) before scrolling to the anchor.
+            val lazyCount = displayItems.size + if (isGrouped) albumGroups.size else 0
             snapshotFlow { albumGridState.layoutInfo.totalItemsCount }
-                .first { it >= openedItems.size }
+                .first { it >= lazyCount }
             albumGridState.scrollToItem(index, savedAnchorOffset.coerceAtLeast(0))
         }
         restoreDone = true
@@ -359,6 +439,26 @@ fun AlbumViewScreen(
                 },
                 actions = {
                     if (openedAlbum != null) {
+                        Box {
+                            var showSortMenu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { showSortMenu = true }) {
+                                Icon(Icons.Default.Sort, contentDescription = "Sort")
+                            }
+                            AlbumSortMenu(
+                                expanded = showSortMenu,
+                                onDismiss = { showSortMenu = false },
+                                sortMode = albumSortMode,
+                                onSortChange = {
+                                    albumSortMode = it
+                                    showSortMenu = false
+                                },
+                                groupByMode = groupByMode,
+                                onGroupByChange = {
+                                    groupByMode = it
+                                    showSortMenu = false
+                                }
+                            )
+                        }
                         IconButton(onClick = { showExportDialog = true }) {
                             Icon(
                                 Icons.Default.ContentCopy,
@@ -659,92 +759,91 @@ fun AlbumViewScreen(
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        state = albumGridState,
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.White)
-                            .swipeSelectContainer(
-                                state = swipeSelection,
-                                enabled = swipeSelect != null,
-                                onSelect = { swipeSelect?.invoke(it) },
-                                onAutoScroll = { delta -> albumGridState.scrollBy(delta) }
-                            )
-                    ) {
-                        items(openedItems, key = { it.uri }) { item ->
-                            val isSelected = item.uri in selectedImageUris
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .swipeSelectCell(swipeSelection, item.uri)
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (isMultiSelectMode) {
-                                                selectedImageUris = if (isSelected)
-                                                    selectedImageUris - item.uri
-                                                else
-                                                    selectedImageUris + item.uri
-                                            } else {
-                                                captureAnchor()
-                                                onImageClick(item.uri, albumUris)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (isMultiSelectMode) {
-                                                selectedImageUris = if (isSelected)
-                                                    selectedImageUris - item.uri
-                                                else
-                                                    selectedImageUris + item.uri
-                                            } else {
-                                                isMultiSelectMode = true
-                                                selectedImageUris = setOf(item.uri)
-                                            }
+                    val gridModifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White)
+                        .swipeSelectContainer(
+                            state = swipeSelection,
+                            enabled = swipeSelect != null,
+                            onSelect = { swipeSelect?.invoke(it) },
+                            onAutoScroll = { delta -> albumGridState.scrollBy(delta) }
+                        )
+                    val cellClick: (ImageItem) -> Unit = { item ->
+                        val isSelected = item.uri in selectedImageUris
+                        if (isMultiSelectMode) {
+                            selectedImageUris = if (isSelected)
+                                selectedImageUris - item.uri
+                            else
+                                selectedImageUris + item.uri
+                        } else {
+                            captureAnchor()
+                            onImageClick(item.uri, displayUris)
+                        }
+                    }
+                    val cellLongClick: (ImageItem) -> Unit = { item ->
+                        val isSelected = item.uri in selectedImageUris
+                        if (isMultiSelectMode) {
+                            selectedImageUris = if (isSelected)
+                                selectedImageUris - item.uri
+                            else
+                                selectedImageUris + item.uri
+                        } else {
+                            isMultiSelectMode = true
+                            selectedImageUris = setOf(item.uri)
+                        }
+                    }
+                    if (isGrouped) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            state = albumGridState,
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = gridModifier
+                        ) {
+                            albumGroups.forEach { (header, groupImages) ->
+                                item(span = { GridItemSpan(3) }) {
+                                    GroupHeaderBar(
+                                        label = header,
+                                        onLongSelect = {
+                                            isMultiSelectMode = true
+                                            selectedImageUris = selectedImageUris +
+                                                groupImages.map { it.uri }
                                         }
                                     )
-                            ) {
-                                ImageThumbnail(
-                                    imageUri = item.uri,
-                                    modifier = Modifier.fillMaxSize(),
-                                    backgroundColor = Color.White,
-                                    rating = item.rating,
-                                    aiScore = item.aiScore,
-                                    tagged = item.uri in taggedUriSet
-                                )
-                                if (isMultiSelectMode) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                if (isSelected) Color(0x80000000)
-                                                else Color(0x33000000)
-                                            )
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .background(
-                                                color = if (isSelected)
-                                                    MaterialTheme.colorScheme.primary
-                                                else Color.White.copy(alpha = 0.6f),
-                                                shape = CircleShape
-                                            )
-                                            .padding(3.dp)
-                                    ) {
-                                        if (isSelected) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = "Selected",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
                                 }
+                                items(groupImages, key = { it.uri }) { item ->
+                                    AlbumGridCell(
+                                        item = item,
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        isSelected = item.uri in selectedImageUris,
+                                        tagged = item.uri in taggedUriSet,
+                                        swipeSelection = swipeSelection,
+                                        onClick = { cellClick(item) },
+                                        onLongClick = { cellLongClick(item) }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            state = albumGridState,
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = gridModifier
+                        ) {
+                            items(displayItems, key = { it.uri }) { item ->
+                                AlbumGridCell(
+                                    item = item,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    isSelected = item.uri in selectedImageUris,
+                                    tagged = item.uri in taggedUriSet,
+                                    swipeSelection = swipeSelection,
+                                    onClick = { cellClick(item) },
+                                    onLongClick = { cellLongClick(item) }
+                                )
                             }
                         }
                     }
@@ -886,4 +985,167 @@ fun AlbumViewScreen(
         onNavigateToWechatGrid = onNavigateToWechatGrid,
         onNavigateToAiEdit = onNavigateToAiEdit
     )
+}
+
+/** Sort / Group-by menu for the Album View grid — mirrors the folder view. */
+@Composable
+private fun AlbumSortMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    sortMode: FolderSortMode,
+    onSortChange: (FolderSortMode) -> Unit,
+    groupByMode: GroupByMode,
+    onGroupByChange: (GroupByMode) -> Unit
+) {
+    var showGroupSubmenu by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) { if (!expanded) showGroupSubmenu = false }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        if (!showGroupSubmenu) {
+            listOf(
+                "↓Modified date" to FolderSortMode.MODIFIED_DATE_DESC,
+                "↑Modified date" to FolderSortMode.MODIFIED_DATE_ASC,
+                "↑Name" to FolderSortMode.NAME_ASC,
+                "↓Name" to FolderSortMode.NAME_DESC,
+                "Rating ↓" to FolderSortMode.USER_RATING_DESC,
+                "Rating ↑" to FolderSortMode.USER_RATING_ASC,
+                "AI Score ↓" to FolderSortMode.AI_SCORE_DESC,
+                "AI Score ↑" to FolderSortMode.AI_SCORE_ASC
+            ).forEach { (label, mode) ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, modifier = Modifier.weight(1f))
+                            if (sortMode == mode) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    onClick = { onSortChange(mode) }
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Group by", modifier = Modifier.weight(1f))
+                        Icon(
+                            Icons.Default.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                },
+                onClick = { showGroupSubmenu = true }
+            )
+        } else {
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sort options", modifier = Modifier.weight(1f))
+                    }
+                },
+                onClick = { showGroupSubmenu = false }
+            )
+            HorizontalDivider()
+            listOf(
+                "None" to GroupByMode.NONE,
+                "Day" to GroupByMode.DAY,
+                "Month" to GroupByMode.MONTH,
+                "Year" to GroupByMode.YEAR,
+                "Rating Score" to GroupByMode.RATING_SCORE,
+                "AI Score" to GroupByMode.AI_SCORE
+            ).forEach { (label, mode) ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, modifier = Modifier.weight(1f))
+                            if (groupByMode == mode) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    onClick = { onGroupByChange(mode) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AlbumGridCell(
+    item: ImageItem,
+    isMultiSelectMode: Boolean,
+    isSelected: Boolean,
+    tagged: Boolean,
+    swipeSelection: SwipeSelectionState?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .swipeSelectCell(swipeSelection, item.uri)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        ImageThumbnail(
+            imageUri = item.uri,
+            modifier = Modifier.fillMaxSize(),
+            backgroundColor = Color.White,
+            rating = item.rating,
+            aiScore = item.aiScore,
+            tagged = tagged
+        )
+        if (isMultiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (isSelected) Color(0x80000000)
+                        else Color(0x33000000)
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .background(
+                        color = if (isSelected)
+                            MaterialTheme.colorScheme.primary
+                        else Color.White.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    )
+                    .padding(3.dp)
+            ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = "Selected",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
 }

@@ -3603,42 +3603,7 @@ private fun ImageGridView(
     val imageUris = remember(images) { images.map { it.uri } }
     // Group images by the requested criterion (date / rating / AI score)
     val groups = remember(images, groupByMode) {
-        if (groupByMode == GroupByMode.NONE) {
-            emptyList()
-        } else {
-            val grouped = when (groupByMode) {
-                GroupByMode.DAY -> images.groupBy {
-                    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                        .format(Date(it.dateAdded * 1000))
-                }
-                GroupByMode.MONTH -> images.groupBy {
-                    SimpleDateFormat("yyyy-MM", Locale.getDefault())
-                        .format(Date(it.dateAdded * 1000))
-                }
-                GroupByMode.YEAR -> images.groupBy {
-                    SimpleDateFormat("yyyy", Locale.getDefault())
-                        .format(Date(it.dateAdded * 1000))
-                }
-                GroupByMode.RATING_SCORE -> images.groupBy {
-                    if (it.rating <= 0f) "Unrated"
-                    else String.format("%.1f ★", it.rating)
-                }
-                GroupByMode.AI_SCORE -> images.groupBy {
-                    val score = it.aiScore ?: 0f
-                    if (score <= 0f) "No AI score"
-                    else "AI ${score.toInt()}"
-                }
-                else -> emptyMap()
-            }
-            when (groupByMode) {
-                GroupByMode.RATING_SCORE ->
-                    grouped.entries.sortedByDescending { groupKeyRatingScore(it.key) }
-                GroupByMode.AI_SCORE ->
-                    grouped.entries.sortedByDescending { groupKeyAiScore(it.key) }
-                else ->
-                    grouped.entries.sortedByDescending { it.key }
-            }
-        }
+        groupImagesByMode(images, groupByMode)
     }
 
     // The URI list handed to the viewer must be the DISPLAY order — grouped
@@ -3898,9 +3863,60 @@ private fun ImageGridView(
  * Group bar shown above each group in a grouped grid. Long-pressing it
  * batch-selects every image in the group (item 5 of the 2026-10-16 batch).
  */
+/**
+ * Groups images by the requested criterion (date / rating / AI score).
+ * Shared by the folder view and the Album View so both group identically.
+ */
+internal fun groupImagesByMode(
+    images: List<ImageItem>,
+    groupByMode: GroupByMode
+): List<Map.Entry<String, List<ImageItem>>> {
+    if (groupByMode == GroupByMode.NONE || images.isEmpty()) return emptyList()
+    val grouped = when (groupByMode) {
+        GroupByMode.DAY -> images.groupBy {
+            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                .format(Date(it.dateAdded * 1000))
+        }
+        GroupByMode.MONTH -> images.groupBy {
+            SimpleDateFormat("yyyy-MM", Locale.getDefault())
+                .format(Date(it.dateAdded * 1000))
+        }
+        GroupByMode.YEAR -> images.groupBy {
+            SimpleDateFormat("yyyy", Locale.getDefault())
+                .format(Date(it.dateAdded * 1000))
+        }
+        GroupByMode.RATING_SCORE -> images.groupBy {
+            if (it.rating <= 0f) "Unrated"
+            else String.format("%.1f ★", it.rating)
+        }
+        GroupByMode.AI_SCORE -> images.groupBy {
+            val score = it.aiScore ?: 0f
+            if (score <= 0f) "No AI score"
+            else "AI ${score.toInt()}"
+        }
+        GroupByMode.NONE -> emptyMap()
+    }
+    return when (groupByMode) {
+        GroupByMode.RATING_SCORE ->
+            grouped.entries.sortedByDescending { groupKeyRatingScore(it.key) }
+        GroupByMode.AI_SCORE ->
+            grouped.entries.sortedByDescending { groupKeyAiScore(it.key) }
+        else ->
+            grouped.entries.sortedByDescending { it.key }
+    }
+}
+
+/** Sort key for a rating group header ("5.0 ★" → 5.0, "Unrated" → -1, sorted last). */
+internal fun groupKeyRatingScore(label: String): Float =
+    label.removeSuffix(" ★").toFloatOrNull() ?: -1f
+
+/** Sort key for an AI-score group header ("AI 87" → 87, "No AI score" → -1, sorted last). */
+internal fun groupKeyAiScore(label: String): Int =
+    label.removePrefix("AI ").toIntOrNull() ?: -1
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupHeaderBar(
+internal fun GroupHeaderBar(
     label: String,
     onLongSelect: () -> Unit
 ) {
@@ -3930,14 +3946,6 @@ private fun GroupHeaderBar(
         }
     }
 }
-
-/** Sort key for a rating group header ("5.0 ★" → 5.0, "Unrated" → -1, sorted last). */
-private fun groupKeyRatingScore(label: String): Float =
-    label.removeSuffix(" ★").toFloatOrNull() ?: -1f
-
-/** Sort key for an AI-score group header ("AI 87" → 87, "No AI score" → -1, sorted last). */
-private fun groupKeyAiScore(label: String): Int =
-    label.removePrefix("AI ").toIntOrNull() ?: -1
 
 // Extracted grid cell composable to avoid duplication
 @OptIn(ExperimentalFoundationApi::class)
