@@ -24,4 +24,25 @@ object AlbumStore {
             }
         )
     }
+
+    /**
+     * Move media between albums: remove them from [sourceAlbumId] (or from
+     * every album when null) and add them to [targetAlbumId].
+     */
+    suspend fun moveToAlbum(
+        dao: AlbumDao,
+        sourceAlbumId: Long?,
+        targetAlbumId: Long,
+        uris: List<String>
+    ) {
+        if (uris.isEmpty()) return
+        val distinct = uris.distinct()
+        if (sourceAlbumId != null) {
+            if (sourceAlbumId == targetAlbumId) return
+            distinct.forEach { dao.removeItem(sourceAlbumId, it) }
+        } else {
+            dao.removeItemsWithUri(distinct)
+        }
+        addToAlbum(dao, targetAlbumId, distinct)
+    }
 }

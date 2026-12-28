@@ -1,9 +1,7 @@
 package com.pyqcr.ui.component
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -14,28 +12,10 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Forward
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Label
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Sell
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -64,13 +44,11 @@ private fun GroupLabel(text: String) {
     }
 }
 
-/** The batch menu's collapsed action groups, kept out of the top level. */
-private enum class BatchSubMenu(val label: String) {
-    AI("AI"),
-    TOOLS("Tools"),
-    ORGANIZE("Organize")
-}
-
+/**
+ * Batch selection bottom bar. Its ⋮ menu is rendered from the shared
+ * [ActionMenuEntry] layout (same complete function set as the photo detail
+ * swipe-up bar), so the user can reorder actions and choose their submenu.
+ */
 @Composable
 fun BatchMultiSelectBar(
     selectedCount: Int,
@@ -79,27 +57,11 @@ fun BatchMultiSelectBar(
     onCancel: () -> Unit,
     onSelectAll: () -> Unit,
     onRestore: () -> Unit = {},
-    onCollage: () -> Unit,
-    onTag: () -> Unit,
-    onRate: () -> Unit,
-    onFavourite: () -> Unit,
-    onSelectForAi: () -> Unit,
-    onSelectForAiTag: () -> Unit = {},
-    onAddToAlbum: () -> Unit = {},
-    onRemoveFromAlbum: (() -> Unit)? = null,
-    onResize: () -> Unit,
-    onRename: () -> Unit,
-    onAiEdit: () -> Unit,
-    onEditImages: () -> Unit,
-    onWechatGrid: () -> Unit,
-    onCopyTo: () -> Unit,
-    onMoveTo: () -> Unit,
-    onMoveToVault: () -> Unit,
-    onDelete: () -> Unit,
-    onShare: (() -> Unit)? = null
+    onAction: (ActionKey) -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    var subMenu by remember { mutableStateOf<BatchSubMenu?>(null) }
+    var openGroup by remember { mutableStateOf<ActionGroup?>(null) }
+    val entries = rememberActionMenuEntries()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -117,22 +79,20 @@ fun BatchMultiSelectBar(
             // Small action button — left side
             Box {
                 IconButton(
-                    onClick = { subMenu = null; showMenu = true },
+                    onClick = { openGroup = null; showMenu = true },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "Actions", modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(
                     expanded = showMenu,
-                    onDismissRequest = { showMenu = false; subMenu = null }
+                    onDismissRequest = { showMenu = false; openGroup = null }
                 ) {
-                    if (subMenu == null) {
-                        DropdownMenuItem(
-                            onClick = { showMenu = false; onSelectAll() },
-                            text = { Text(if (allContextSelected) "Deselect All" else "Select All") },
-                            leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        )
-                    }
+                    DropdownMenuItem(
+                        onClick = { showMenu = false; onSelectAll() },
+                        text = { Text(if (allContextSelected) "Deselect All" else "Select All") },
+                        leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                    )
                     if (isRecycleBin) {
                         // Inside the recycle bin only Restore + permanent Delete apply
                         HorizontalDivider()
@@ -142,7 +102,7 @@ fun BatchMultiSelectBar(
                             leadingIcon = { Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                         DropdownMenuItem(
-                            onClick = { showMenu = false; onDelete() },
+                            onClick = { showMenu = false; onAction(ActionKey.DELETE) },
                             text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = {
                                 Icon(
@@ -154,151 +114,89 @@ fun BatchMultiSelectBar(
                             }
                         )
                     } else {
-                        // Less-used actions live in three submenus (AI, Tools,
-                        // Organize); a group opens inside the same dropdown (the
-                        // sort menu's "Group by" does the same) so nothing floats
-                        // over the grid.
-                        val group = subMenu
+                        HorizontalDivider()
+                        val group = openGroup
                         if (group == null) {
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                onClick = { showMenu = false; onTag() },
-                                text = { Text("Tag") },
-                                leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            DropdownMenuItem(
-                                onClick = { showMenu = false; onRate() },
-                                text = { Text("Rate") },
-                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            DropdownMenuItem(
-                                onClick = { showMenu = false; onFavourite() },
-                                text = { Text("Favourite") },
-                                leadingIcon = { Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            DropdownMenuItem(
-                                onClick = { showMenu = false; onAddToAlbum() },
-                                text = { Text("Add to album") },
-                                leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                onClick = { subMenu = BatchSubMenu.AI },
-                                text = { GroupLabel(BatchSubMenu.AI.label) },
-                                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            DropdownMenuItem(
-                                onClick = { subMenu = BatchSubMenu.TOOLS },
-                                text = { GroupLabel(BatchSubMenu.TOOLS.label) },
-                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            DropdownMenuItem(
-                                onClick = { subMenu = BatchSubMenu.ORGANIZE },
-                                text = { GroupLabel(BatchSubMenu.ORGANIZE.label) },
-                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                onClick = { showMenu = false; onDelete() },
-                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
+                            val renderedGroups = mutableSetOf<ActionGroup>()
+                            entries.forEach { entry ->
+                                if (entry.group == ActionGroup.TOP) {
+                                    val isDelete = entry.action == ActionKey.DELETE
+                                    DropdownMenuItem(
+                                        onClick = {
+                                            showMenu = false
+                                            onAction(entry.action)
+                                        },
+                                        text = {
+                                            Text(
+                                                entry.action.label,
+                                                color = if (isDelete) MaterialTheme.colorScheme.error
+                                                else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                entry.action.icon(),
+                                                contentDescription = null,
+                                                tint = if (isDelete) MaterialTheme.colorScheme.error
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    )
+                                } else if (renderedGroups.add(entry.group)) {
+                                    DropdownMenuItem(
+                                        onClick = { openGroup = entry.group },
+                                        text = { GroupLabel(entry.group.label) },
+                                        leadingIcon = {
+                                            val icon = entry.group.icon()
+                                            if (icon != null) {
+                                                Icon(
+                                                    icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                     )
                                 }
-                            )
+                            }
                         } else {
                             DropdownMenuItem(
-                                onClick = { subMenu = null },
+                                onClick = { openGroup = null },
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
+                                        androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
                                         Text(group.label, modifier = Modifier.weight(1f))
                                     }
                                 }
                             )
                             HorizontalDivider()
-                            when (group) {
-                                BatchSubMenu.AI -> {
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onSelectForAi() },
-                                        text = { Text("AI Rating") },
-                                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onSelectForAiTag() },
-                                        text = { Text("AI Tag") },
-                                        leadingIcon = { Icon(Icons.Default.Sell, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onAiEdit() },
-                                        text = { Text("AI Edit") },
-                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                }
-                                BatchSubMenu.TOOLS -> {
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onResize() },
-                                        text = { Text("Resize") },
-                                        leadingIcon = { Icon(Icons.Default.PhotoSizeSelectLarge, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onCollage() },
-                                        text = { Text("Collage") },
-                                        leadingIcon = { Icon(Icons.Default.GridOn, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onEditImages() },
-                                        text = { Text("Edit images") },
-                                        leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onWechatGrid() },
-                                        text = { Text("WeChat Grid") },
-                                        leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                }
-                                BatchSubMenu.ORGANIZE -> {
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onRename() },
-                                        enabled = selectedCount == 1,
-                                        text = { Text("Rename") },
-                                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onCopyTo() },
-                                        text = { Text("Copy to…") },
-                                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onMoveTo() },
-                                        text = { Text("Move to…") },
-                                        leadingIcon = { Icon(Icons.Default.Forward, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    DropdownMenuItem(
-                                        onClick = { showMenu = false; onMoveToVault() },
-                                        text = { Text("Move to Vault") },
-                                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                    )
-                                    if (onShare != null) {
-                                        DropdownMenuItem(
-                                            onClick = { showMenu = false; onShare() },
-                                            text = { Text("Share") },
-                                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            entries.filter { it.group == group }.forEach { entry ->
+                                val isDelete = entry.action == ActionKey.DELETE
+                                DropdownMenuItem(
+                                    onClick = {
+                                        showMenu = false
+                                        openGroup = null
+                                        onAction(entry.action)
+                                    },
+                                    text = {
+                                        Text(
+                                            entry.action.label,
+                                            color = if (isDelete) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            entry.action.icon(),
+                                            contentDescription = null,
+                                            tint = if (isDelete) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    if (onRemoveFromAlbum != null) {
-                                        DropdownMenuItem(
-                                            onClick = { showMenu = false; onRemoveFromAlbum() },
-                                            text = { Text("Remove from album") },
-                                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                                        )
-                                    }
-                                }
+                                )
                             }
                         }
                     }

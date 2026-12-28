@@ -63,14 +63,19 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.pyqcr.PyqCrApp
 import com.pyqcr.ai.AiEditSelectionStore
+import com.pyqcr.ai.CropRect
 import com.pyqcr.data.db.ImageTagCrossRef
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.ActionGroup
+import com.pyqcr.ui.component.ActionKey
+import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
 import com.pyqcr.ui.component.GifPlayer
 import com.pyqcr.ui.component.MotionPhotoPlayer
+import com.pyqcr.ui.component.MoveToAlbumDialog
 import com.pyqcr.ui.component.QrCodeEmptyDialog
 import com.pyqcr.ui.component.QrCodeResultDialog
 import com.pyqcr.ui.component.QrScanResult
@@ -79,8 +84,13 @@ import com.pyqcr.ui.component.TagChip
 import com.pyqcr.ui.component.TextExtractDialog
 import com.pyqcr.ui.component.TextExtractEmptyDialog
 import com.pyqcr.ui.component.VideoPlayer
+import com.pyqcr.ui.component.icon
+import com.pyqcr.ui.component.rememberActionMenuEntries
+import com.pyqcr.ui.util.BatchMediaHelper
 import com.pyqcr.ui.util.FileOperationHelper
+import com.pyqcr.util.AiTagSelectionStore
 import com.pyqcr.util.FavouriteStore
+import com.pyqcr.util.ImageEditSelectionStore
 import com.pyqcr.util.ImageTextReader
 import com.pyqcr.util.MotionPhotoExtractor
 import com.pyqcr.util.PermissionHelper
@@ -123,6 +133,7 @@ fun ImageDetailScreen(
     onOpenAiRating: () -> Unit = {},
     onOpenAiEdit: () -> Unit = {},
     onOpenWechatGrid: () -> Unit = {},
+    onNavigateToImageEdit: () -> Unit = {},
     hasNextImage: Boolean = true,
     hasPreviousImage: Boolean = true,
     // +1 = arrived by swiping left (slide in from the right), -1 = arrived by
@@ -168,6 +179,14 @@ fun ImageDetailScreen(
     var textExtracting by remember(imageUri) { mutableStateOf(false) }
     var extractedText by remember(imageUri) { mutableStateOf<String?>(null) }
     var textEmpty by remember(imageUri) { mutableStateOf(false) }
+    var showTextChoiceDialog by remember(imageUri) { mutableStateOf(false) }
+    var showTextAreaDialog by remember(imageUri) { mutableStateOf(false) }
+    var showRateDialog by remember { mutableStateOf(false) }
+    var ratingDraft by remember { mutableFloatStateOf(0f) }
+    var showAddToAlbumDialog by remember { mutableStateOf(false) }
+    var showMoveToAlbumDialog by remember { mutableStateOf(false) }
+    var expandedActionGroup by remember { mutableStateOf<ActionGroup?>(null) }
+    val actionMenuEntries = rememberActionMenuEntries()
     // Set when a move destination failed the write probe — the picker below
     // opens so the write can succeed through a granted tree instead.
     var retryFolderPick by remember(imageUri) { mutableStateOf<File?>(null) }
@@ -190,11 +209,13 @@ fun ImageDetailScreen(
         }
     }
 
-    fun extractText() {
+    fun extractText(cropRect: CropRect? = null) {
         if (textExtracting) return
         coroutineScope.launch {
             textExtracting = true
-            val text = withContext(Dispatchers.IO) { ImageTextReader.extract(context, imageUri) }
+            val text = withContext(Dispatchers.IO) {
+                ImageTextReader.extract(context, imageUri, cropRect)
+            }
             textExtracting = false
             if (text == null) {
                 textEmpty = true
@@ -975,6 +996,108 @@ fun ImageDetailScreen(
         folderPickerLauncher.launch(null)
     }
 
+    /** Dispatches one configured swipe-up / submenu action for this image. */
+    val handleDetailAction: (ActionKey) -> Unit = { key ->
+        when (key) {
+            ActionKey.INFO -> showInfoDialog = true
+            ActionKey.TAG -> showTagsDialog = true
+            ActionKey.RATE -> {
+                ratingDraft = rating
+                showRateDialog = true
+            }
+            ActionKey.FAVOURITE -> toggleFavourite()
+            ActionKey.ADD_TO_ALBUM -> showAddToAlbumDialog = true
+            ActionKey.MOVE_TO_ALBUM -> showMoveToAlbumDialog = true
+            ActionKey.REMOVE_FROM_ALBUM -> {
+                coroutineScope.launch {
+                    withContext(Dispatchers.IO) {
+                        app.database.albumDao().removeItemsWithUri(listOf(imageUri))
+                    }
+                    snackbarHostState.showSnackbar("Removed from albums")
+                }
+            }
+            ActionKey.TEXT -> {
+                if (isVideo) {
+                    coroutineScope.launch { snackbarHostState.showSnackbar("Text reading is for photos") }
+                } else {
+                    showTextChoiceDialog = true
+                }
+            }
+            ActionKey.READ_QR -> {
+                if (isVideo) {
+                    coroutineScope.launch { snackbarHostState.showSnackbar("Read QR is for photos") }
+                } else {
+                    scanQr()
+                }
+            }
+            ActionKey.SHARE -> {
+                BatchMediaHelper.share(context, listOf(imageUri)) { message ->
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Could not share: $message")
+                    }
+                }
+            }
+            ActionKey.DELETE -> trashUris(
+                listOf(imageUri),
+                "Moved to the recycle bin",
+                "Deleted permanently",
+                true
+            )
+            ActionKey.AI_RATING -> toggleAiRanking()
+            ActionKey.AI_TAG -> {
+                AiTagSelectionStore.add(context, listOf(imageUri))
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Added to AI Tag queue")
+                }
+            }
+            ActionKey.AI_EDIT -> showAiEditRoleDialog = true
+            ActionKey.RESIZE -> showResizeDialog = true
+            ActionKey.COLLAGE -> {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Collage needs at least 2 images")
+                }
+            }
+            ActionKey.EDIT_IMAGES -> {
+                ImageEditSelectionStore.save(context, listOf(imageUri))
+                onNavigateToImageEdit()
+            }
+            ActionKey.WECHAT_GRID -> {
+                if (isVideo) {
+                    coroutineScope.launch { snackbarHostState.showSnackbar("WeChat Grid is for photos") }
+                } else {
+                    WechatGridSelectionStore.add(context, listOf(imageUri))
+                    onOpenWechatGrid()
+                }
+            }
+            ActionKey.RENAME -> openRenameDialog()
+            ActionKey.COPY_TO -> {
+                destinationDialogOp = "copy"
+                showDestinationDialog = true
+            }
+            ActionKey.MOVE_TO -> {
+                destinationDialogOp = "move"
+                showDestinationDialog = true
+            }
+            ActionKey.MOVE_TO_VAULT -> {
+                coroutineScope.launch {
+                    val name = VaultStorage.galleryDisplayName(context, imageUri)
+                    val imported = withContext(Dispatchers.IO) {
+                        VaultStorage.importFromGallery(context, imageUri, name)
+                    }
+                    if (imported) {
+                        withContext(Dispatchers.IO) {
+                            FileOperationHelper.deleteMoveSources(context, listOf(imageUri))
+                        }
+                        snackbarHostState.showSnackbar("Moved to photo vault")
+                        onBack()
+                    } else {
+                        snackbarHostState.showSnackbar("Could not move to the vault")
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Clamp a pan offset so the zoomed image stays within the viewport.
      * [candidate] is the raw accumulated translation (screen px); the bounds
@@ -1402,96 +1525,72 @@ fun ImageDetailScreen(
                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            DetailIconButton(Icons.Default.Info, "Info") { showInfoDialog = true }
-                            DetailIconButton(Icons.Default.Label, "Tags") { showTagsDialog = true }
-                            DetailIconButton(
-                                Icons.Default.AutoAwesome,
-                                "AI Rating",
-                                active = imageUri in aiSelectedUris
-                            ) { toggleAiRanking() }
-                            DetailIconButton(
-                                Icons.Default.Edit,
-                                "AI Edit",
-                                active = aiEditSource || aiEditTarget
-                            ) { showAiEditRoleDialog = true }
-                            DetailIconButton(
-                                Icons.Default.Favorite,
-                                "Favourite",
-                                active = isFavourite,
-                                tint = if (isFavourite) Color(0xFFE91E63) else Color.White
-                            ) { toggleFavourite() }
-                            DetailIconButton(Icons.Default.PhotoSizeSelectLarge, "Resize") {
-                                showResizeDialog = true
-                            }
-                            DetailIconButton(Icons.Default.DriveFileRenameOutline, "Rename") {
-                                openRenameDialog()
-                            }
-                            // On-device OCR (offline ML Kit) — one photo at a time.
-                            if (!isVideo) {
-                                DetailIconButton(
-                                    Icons.Default.TextFields,
-                                    if (textExtracting) "Reading…" else "Text",
-                                    active = textExtracting
-                                ) { extractText() }
-                            }
-                            // Read a QR code straight from the photo on screen
-                            // (moved here from the folder/vault batch menus).
-                            if (!isVideo) {
-                                DetailIconButton(
-                                    Icons.Default.QrCodeScanner,
-                                    if (qrScanning) "Reading…" else "Read QR",
-                                    active = qrScanning
-                                ) { scanQr() }
-                            }
-                            // Add this photo to the WeChat Grid pool, then open
-                            // the screen (the pool is what its pickers list).
-                            if (!isVideo) {
-                                DetailIconButton(Icons.Default.GridView, "WeChat Grid") {
-                                    WechatGridSelectionStore.add(context, listOf(imageUri))
-                                    onOpenWechatGrid()
-                                }
-                            }
-                            DetailIconButton(Icons.Default.SaveAlt, "Copy") {
-                                destinationDialogOp = "copy"
-                                showDestinationDialog = true
-                            }
-                            DetailIconButton(Icons.Default.Forward, "Move") {
-                                destinationDialogOp = "move"
-                                showDestinationDialog = true
-                            }
-                            DetailIconButton(Icons.Default.Lock, "Vault") {
-                                coroutineScope.launch {
-                                    val name = VaultStorage.galleryDisplayName(context, imageUri)
-                                    val imported = withContext(Dispatchers.IO) {
-                                        VaultStorage.importFromGallery(context, imageUri, name)
+                            val renderedGroups = mutableListOf<ActionGroup>()
+                            actionMenuEntries.forEach { entry ->
+                                if (entry.group == ActionGroup.TOP) {
+                                    val active = when (entry.action) {
+                                        ActionKey.FAVOURITE -> isFavourite
+                                        ActionKey.AI_RATING -> imageUri in aiSelectedUris
+                                        ActionKey.AI_EDIT -> aiEditSource || aiEditTarget
+                                        ActionKey.TEXT -> textExtracting
+                                        ActionKey.READ_QR -> qrScanning
+                                        else -> false
                                     }
-                                    if (imported) {
-                                        // The vault copy is byte-verified, so the
-                                        // gallery original goes silently — no
-                                        // system trash dialog for a move.
-                                        withContext(Dispatchers.IO) {
-                                            FileOperationHelper.deleteMoveSources(
-                                                context, listOf(imageUri)
-                                            )
+                                    val label = when (entry.action) {
+                                        ActionKey.TEXT -> if (textExtracting) "Reading…" else "Text"
+                                        ActionKey.READ_QR -> if (qrScanning) "Reading…" else "Read QR"
+                                        else -> entry.action.label
+                                    }
+                                    val tint = when {
+                                        entry.action == ActionKey.FAVOURITE && isFavourite ->
+                                            Color(0xFFE91E63)
+                                        entry.action == ActionKey.DELETE -> Color(0xFFFF6E6E)
+                                        else -> Color.White
+                                    }
+                                    DetailIconButton(
+                                        entry.action.icon(),
+                                        label,
+                                        active = active,
+                                        tint = tint
+                                    ) { handleDetailAction(entry.action) }
+                                } else if (entry.group !in renderedGroups) {
+                                    renderedGroups += entry.group
+                                    val group = entry.group
+                                    val groupIcon = group.icon() ?: Icons.Default.MoreVert
+                                    Box {
+                                        DetailIconButton(
+                                            groupIcon,
+                                            group.label,
+                                            active = expandedActionGroup == group
+                                        ) {
+                                            expandedActionGroup =
+                                                if (expandedActionGroup == group) null else group
                                         }
-                                        snackbarHostState.showSnackbar("Moved to photo vault")
-                                        onBack()
-                                    } else {
-                                        snackbarHostState.showSnackbar("Could not move to the vault")
+                                        DropdownMenu(
+                                            expanded = expandedActionGroup == group,
+                                            onDismissRequest = { expandedActionGroup = null }
+                                        ) {
+                                            actionMenuEntries
+                                                .filter { it.group == group }
+                                                .forEach { item ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(item.action.label) },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                item.action.icon(),
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            expandedActionGroup = null
+                                                            handleDetailAction(item.action)
+                                                        }
+                                                    )
+                                                }
+                                        }
                                     }
                                 }
-                            }
-                            DetailIconButton(
-                                Icons.Default.Delete,
-                                "Delete",
-                                tint = Color(0xFFFF6E6E)
-                            ) {
-                                trashUris(
-                                    listOf(imageUri),
-                                    "Moved to the recycle bin",
-                                    "Deleted permanently",
-                                    true
-                                )
                             }
                         }
                     }
@@ -1516,6 +1615,115 @@ fun ImageDetailScreen(
             }
             if (textEmpty) {
                 TextExtractEmptyDialog(onDismiss = { textEmpty = false })
+            }
+
+            // Text choice: read the full image or pick a region first.
+            if (showTextChoiceDialog) {
+                AlertDialog(
+                    onDismissRequest = { showTextChoiceDialog = false },
+                    title = { Text("Read text") },
+                    text = { Text("Read text from the full image or select an area of the image.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showTextChoiceDialog = false
+                            extractText(null)
+                        }) { Text("Full image") }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = {
+                                showTextChoiceDialog = false
+                                showTextAreaDialog = true
+                            }) { Text("Select area") }
+                            TextButton(onClick = { showTextChoiceDialog = false }) { Text("Cancel") }
+                        }
+                    }
+                )
+            }
+            if (showTextAreaDialog) {
+                AreaSelectionDialog(
+                    imageUri = imageUri,
+                    initialSelection = null,
+                    title = "Select area to read text",
+                    allowBrush = false,
+                    startInDrawMode = true,
+                    rectHint = "Drag to select the area to read",
+                    onConfirm = { selection ->
+                        showTextAreaDialog = false
+                        extractText(selection.cropRect)
+                    },
+                    onDismiss = { showTextAreaDialog = false }
+                )
+            }
+
+            if (showRateDialog) {
+                AlertDialog(
+                    onDismissRequest = { showRateDialog = false },
+                    title = { Text("Rate") },
+                    text = {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            RatingBar(
+                                rating = ratingDraft,
+                                onRatingChange = { ratingDraft = it },
+                                starSize = 32.dp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (ratingDraft <= 0f) "No stars — tap to rate"
+                                else "${ratingDraft.toInt()} star(s)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val value = ratingDraft
+                            rating = value
+                            showRateDialog = false
+                            coroutineScope.launch {
+                                repository.updateRating(imageUri, value)
+                                snackbarHostState.showSnackbar("Rated ${value.toInt()}★")
+                            }
+                        }) { Text("Apply") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRateDialog = false }) { Text("Cancel") }
+                    }
+                )
+            }
+
+            if (showAddToAlbumDialog) {
+                AddToAlbumDialog(
+                    uris = listOf(imageUri),
+                    onDismiss = { showAddToAlbumDialog = false },
+                    onAdded = { albumName, addedCount ->
+                        showAddToAlbumDialog = false
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Added $addedCount item(s) to \"$albumName\""
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (showMoveToAlbumDialog) {
+                MoveToAlbumDialog(
+                    uris = listOf(imageUri),
+                    sourceAlbumId = null,
+                    onDismiss = { showMoveToAlbumDialog = false },
+                    onMoved = { albumName, movedCount ->
+                        showMoveToAlbumDialog = false
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Moved $movedCount item(s) to \"$albumName\""
+                            )
+                        }
+                    }
+                )
             }
 
             // Info dialog — metadata, path, rating and AI score (everything the

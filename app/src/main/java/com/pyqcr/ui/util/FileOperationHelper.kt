@@ -455,11 +455,21 @@ object FileOperationHelper {
      * (SAF/MediaStore path on API 30+), the result carries `sourceNeedsDeletion = true`
      * so the caller can show the system delete-request dialog.
      */
-    suspend fun moveImage(context: Context, sourceUri: String, destDir: File?, treeUri: Uri?): FileOpResult {
+    suspend fun moveImage(
+        context: Context,
+        sourceUri: String,
+        destDir: File?,
+        treeUri: Uri?,
+        safSubDir: String? = null
+    ): FileOpResult {
         if (!isSourceReadable(context, sourceUri)) {
             return FileOpResult(false, null, "Cannot read the source image — nothing was changed")
         }
-        val relPath = resolveMediaStorePath(destDir) ?: resolveMediaStorePathFromTreeUri(treeUri)
+        var relPath = resolveMediaStorePath(destDir) ?: resolveMediaStorePathFromTreeUri(treeUri)
+        if (relPath != null && !safSubDir.isNullOrBlank()) {
+            val subName = safSubDir.replace("/", "_").replace("\\", "_")
+            relPath = relPath.trimEnd('/') + "/" + subName + "/"
+        }
 
         // Strategy 0: TRUE MediaStore move — update the row's RELATIVE_PATH.
         // MediaProvider moves the physical file and keeps the same row (same
@@ -488,7 +498,7 @@ object FileOperationHelper {
         }
         // Strategy 3: SAF copy — source deletion deferred to caller (system delete-request dialog)
         if (treeUri != null) {
-            val copy = copyViaSaf(context, sourceUri, treeUri, destDir)
+            val copy = copyViaSaf(context, sourceUri, treeUri, destDir, safSubDir)
             if (!copy.success) return copy
             return FileOpResult(true, copy.destination, null, sourceNeedsDeletion = true)
         }
@@ -1281,10 +1291,11 @@ object FileOperationHelper {
         sourceUris: List<String>,
         destDir: File?,
         treeUri: Uri? = null,
+        safSubDir: String? = null,
         onFileResult: (String, FileOpResult) -> Unit = { _, _ -> }
     ): List<Pair<String, FileOpResult>> = withContext(Dispatchers.IO) {
         sourceUris.map { uri ->
-            val r = moveImage(context, uri, destDir, treeUri)
+            val r = moveImage(context, uri, destDir, treeUri, safSubDir)
             onFileResult(uri, r)
             uri to r
         }

@@ -42,9 +42,18 @@ import com.pyqcr.PyqCrApp
 import com.pyqcr.ai.AiEditSelectionStore
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
+import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.AddToAlbumDialog
+import com.pyqcr.ui.component.BatchInfoDialog
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
+import com.pyqcr.ui.component.MoveToAlbumDialog
+import com.pyqcr.ui.component.QrCodeEmptyDialog
+import com.pyqcr.ui.component.QrCodeResultDialog
+import com.pyqcr.ui.component.QrScanResult
 import com.pyqcr.ui.component.RatingBar
+import com.pyqcr.ui.component.TextExtractDialog
+import com.pyqcr.ui.component.TextExtractEmptyDialog
+import com.pyqcr.ui.util.BatchMediaHelper
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.ui.viewmodel.AlbumViewModel
 import com.pyqcr.util.AiTagSelectionStore
@@ -59,8 +68,35 @@ import java.io.File
 
 /** The batch actions the search result list offers — the folder view's menu. */
 enum class SearchBatchAction {
-    TAG, RATE, FAVOURITE, DELETE, RESIZE, COLLAGE, RENAME,
-    COPY, MOVE, VAULT, AI_RATING, AI_TAG, ADD_TO_ALBUM, AI_EDIT, EDIT_IMAGES, WECHAT_GRID
+    INFO, TAG, RATE, FAVOURITE, DELETE, RESIZE, COLLAGE, RENAME,
+    COPY, MOVE, VAULT, AI_RATING, AI_TAG, ADD_TO_ALBUM, MOVE_TO_ALBUM,
+    REMOVE_FROM_ALBUM, TEXT, READ_QR, SHARE, AI_EDIT, EDIT_IMAGES, WECHAT_GRID
+}
+
+/** Maps the shared action-menu key to the host's batch action. */
+fun ActionKey.toSearchBatchAction(): SearchBatchAction = when (this) {
+    ActionKey.INFO -> SearchBatchAction.INFO
+    ActionKey.TAG -> SearchBatchAction.TAG
+    ActionKey.RATE -> SearchBatchAction.RATE
+    ActionKey.FAVOURITE -> SearchBatchAction.FAVOURITE
+    ActionKey.ADD_TO_ALBUM -> SearchBatchAction.ADD_TO_ALBUM
+    ActionKey.MOVE_TO_ALBUM -> SearchBatchAction.MOVE_TO_ALBUM
+    ActionKey.REMOVE_FROM_ALBUM -> SearchBatchAction.REMOVE_FROM_ALBUM
+    ActionKey.TEXT -> SearchBatchAction.TEXT
+    ActionKey.READ_QR -> SearchBatchAction.READ_QR
+    ActionKey.SHARE -> SearchBatchAction.SHARE
+    ActionKey.DELETE -> SearchBatchAction.DELETE
+    ActionKey.AI_RATING -> SearchBatchAction.AI_RATING
+    ActionKey.AI_TAG -> SearchBatchAction.AI_TAG
+    ActionKey.AI_EDIT -> SearchBatchAction.AI_EDIT
+    ActionKey.RESIZE -> SearchBatchAction.RESIZE
+    ActionKey.COLLAGE -> SearchBatchAction.COLLAGE
+    ActionKey.EDIT_IMAGES -> SearchBatchAction.EDIT_IMAGES
+    ActionKey.WECHAT_GRID -> SearchBatchAction.WECHAT_GRID
+    ActionKey.RENAME -> SearchBatchAction.RENAME
+    ActionKey.COPY_TO -> SearchBatchAction.COPY
+    ActionKey.MOVE_TO -> SearchBatchAction.MOVE
+    ActionKey.MOVE_TO_VAULT -> SearchBatchAction.VAULT
 }
 
 /**
@@ -86,6 +122,8 @@ fun SearchBatchActionHost(
     onNavigateToImageEdit: () -> Unit,
     onNavigateToWechatGrid: () -> Unit,
     onNavigateToAiEdit: () -> Unit,
+    sourceAlbumId: Long? = null,
+    onAlbumMoved: (() -> Unit)? = null,
     viewModel: AlbumViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -121,7 +159,13 @@ fun SearchBatchActionHost(
     var destIsCopy by remember { mutableStateOf(true) }
     var showAiRole by remember { mutableStateOf(false) }
     var showAddToAlbum by remember { mutableStateOf(false) }
+    var showMoveToAlbum by remember { mutableStateOf(false) }
     var albumUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchInfoUris by remember { mutableStateOf<List<String>?>(null) }
+    var batchTextResult by remember { mutableStateOf<String?>(null) }
+    var batchTextEmpty by remember { mutableStateOf(false) }
+    var batchQrResults by remember { mutableStateOf<List<QrScanResult>?>(null) }
+    var batchQrEmpty by remember { mutableStateOf(false) }
 
     var pendingDelete by remember { mutableStateOf<List<String>?>(null) }
     var pendingAllFiles by remember { mutableStateOf<List<String>?>(null) }
@@ -326,6 +370,36 @@ fun SearchBatchActionHost(
             return@LaunchedEffect
         }
         when (chosen) {
+            SearchBatchAction.INFO -> {
+                batchInfoUris = pending
+                onConsumed()
+            }
+            SearchBatchAction.TEXT -> {
+                onConsumed()
+                scope.launch {
+                    val text = BatchMediaHelper.readText(context, pending)
+                    if (text == null) batchTextEmpty = true else batchTextResult = text
+                }
+            }
+            SearchBatchAction.READ_QR -> {
+                onConsumed()
+                scope.launch {
+                    val results = BatchMediaHelper.readQr(context, pending)
+                    if (results.isEmpty()) batchQrEmpty = true else batchQrResults = results
+                }
+            }
+            SearchBatchAction.SHARE -> {
+                BatchMediaHelper.share(context, pending) { notify(it) }
+                onConsumed()
+            }
+            SearchBatchAction.REMOVE_FROM_ALBUM -> {
+                val albumDao = (context.applicationContext as PyqCrApp).database.albumDao()
+                scope.launch {
+                    withContext(Dispatchers.IO) { albumDao.removeItemsWithUri(pending) }
+                    notify("Removed ${pending.size} item(s) from albums")
+                    onConsumed()
+                }
+            }
             SearchBatchAction.TAG -> {
                 tagName = ""
                 tagDialogMode = "add"
@@ -376,6 +450,11 @@ fun SearchBatchActionHost(
             SearchBatchAction.ADD_TO_ALBUM -> {
                 albumUris = pending
                 showAddToAlbum = true
+                onConsumed()
+            }
+            SearchBatchAction.MOVE_TO_ALBUM -> {
+                albumUris = pending
+                showMoveToAlbum = true
                 onConsumed()
             }
             SearchBatchAction.EDIT_IMAGES -> {
@@ -628,6 +707,44 @@ fun SearchBatchActionHost(
                 notify("Added $addedCount item(s) to \"$albumName\"")
             }
         )
+    }
+
+    if (showMoveToAlbum) {
+        MoveToAlbumDialog(
+            uris = albumUris,
+            sourceAlbumId = sourceAlbumId,
+            onDismiss = { showMoveToAlbum = false },
+            onMoved = { albumName, movedCount ->
+                showMoveToAlbum = false
+                notify("Moved $movedCount item(s) to \"$albumName\"")
+                onAlbumMoved?.invoke()
+            }
+        )
+    }
+
+    batchInfoUris?.let { uris ->
+        BatchInfoDialog(uris = uris, onDismiss = { batchInfoUris = null })
+    }
+    batchTextResult?.let { text ->
+        val label = if (uris.size == 1) {
+            runCatching { FileOperationHelper.getFileName(context, uris.first()) }.getOrDefault("Image")
+        } else {
+            "${uris.size} image(s)"
+        }
+        TextExtractDialog(
+            label = label,
+            text = text,
+            onDismiss = { batchTextResult = null }
+        )
+    }
+    if (batchTextEmpty) {
+        TextExtractEmptyDialog(onDismiss = { batchTextEmpty = false })
+    }
+    batchQrResults?.let { results ->
+        QrCodeResultDialog(results = results, onDismiss = { batchQrResults = null })
+    }
+    if (batchQrEmpty) {
+        QrCodeEmptyDialog(onDismiss = { batchQrEmpty = false })
     }
 
     if (showDestinations) {

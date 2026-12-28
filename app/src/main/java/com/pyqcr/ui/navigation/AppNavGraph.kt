@@ -29,6 +29,7 @@ object Routes {
     const val VAULT = "vault"
     const val ALBUMS = "albums"
     const val AI_TAG = "ai_tag"
+    const val ACTION_MENU = "action_menu"
 
     /**
      * URL-encode the imageUri so that Navigation Compose doesn't break
@@ -115,7 +116,16 @@ fun AppNavGraph() {
                 },
                 onNavigateToAiTag = {
                     navController.navigate(Routes.AI_TAG)
+                },
+                onNavigateToActionMenu = {
+                    navController.navigate(Routes.ACTION_MENU)
                 }
+            )
+        }
+
+        composable(Routes.ACTION_MENU) {
+            ActionMenuSettingsScreen(
+                onBack = { popIfCurrent(Routes.ACTION_MENU) }
             )
         }
 
@@ -130,7 +140,8 @@ fun AppNavGraph() {
                 },
                 onNavigateToImageEdit = { navController.navigate(Routes.IMAGE_EDIT) },
                 onNavigateToWechatGrid = { navController.navigate(Routes.WECHAT_GRID) },
-                onNavigateToAiEdit = { navController.navigate(Routes.AI_EDIT) }
+                onNavigateToAiEdit = { navController.navigate(Routes.AI_EDIT) },
+                onNavigateToActionMenu = { navController.navigate(Routes.ACTION_MENU) }
             )
         }
 
@@ -213,6 +224,9 @@ fun AppNavGraph() {
                 onOpenWechatGrid = {
                     // The viewer already stored this photo as the center tile.
                     navController.navigate(Routes.WECHAT_GRID)
+                },
+                onNavigateToImageEdit = {
+                    navController.navigate(Routes.IMAGE_EDIT)
                 }
             )
         }

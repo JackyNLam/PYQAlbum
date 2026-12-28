@@ -347,23 +347,7 @@ fun SearchScreen(
                         selection = if (selection.size == results.size) emptySet()
                         else results.map { it.uri }.toSet()
                     },
-                    onRestore = {},
-                    onCollage = { batchAction = SearchBatchAction.COLLAGE },
-                    onTag = { batchAction = SearchBatchAction.TAG },
-                    onRate = { batchAction = SearchBatchAction.RATE },
-                    onFavourite = { batchAction = SearchBatchAction.FAVOURITE },
-                    onDelete = { batchAction = SearchBatchAction.DELETE },
-                    onSelectForAi = { batchAction = SearchBatchAction.AI_RATING },
-                    onSelectForAiTag = { batchAction = SearchBatchAction.AI_TAG },
-                    onAddToAlbum = { batchAction = SearchBatchAction.ADD_TO_ALBUM },
-                    onAiEdit = { batchAction = SearchBatchAction.AI_EDIT },
-                    onEditImages = { batchAction = SearchBatchAction.EDIT_IMAGES },
-                    onWechatGrid = { batchAction = SearchBatchAction.WECHAT_GRID },
-                    onResize = { batchAction = SearchBatchAction.RESIZE },
-                    onRename = { batchAction = SearchBatchAction.RENAME },
-                    onCopyTo = { batchAction = SearchBatchAction.COPY },
-                    onMoveTo = { batchAction = SearchBatchAction.MOVE },
-                    onMoveToVault = { batchAction = SearchBatchAction.VAULT }
+                    onAction = { key -> batchAction = key.toSearchBatchAction() }
                 )
             }
         }
@@ -750,7 +734,11 @@ fun SearchScreen(
         onMessage = { text -> scope.launch { snackbarHostState.showSnackbar(text) } },
         onNavigateToImageEdit = onNavigateToImageEdit,
         onNavigateToWechatGrid = onNavigateToWechatGrid,
-        onNavigateToAiEdit = onNavigateToAiEdit
+        onNavigateToAiEdit = onNavigateToAiEdit,
+        onAlbumMoved = {
+            multiSelect = false
+            selection = emptySet()
+        }
     )
 }
 

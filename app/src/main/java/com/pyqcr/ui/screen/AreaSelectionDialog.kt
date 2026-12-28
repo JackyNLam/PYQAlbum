@@ -72,6 +72,10 @@ private enum class SelectionMode { RECT, BRUSH }
 fun AreaSelectionDialog(
     imageUri: String,
     initialSelection: EditSelection? = null,
+    title: String = "Select area to edit",
+    allowBrush: Boolean = true,
+    startInDrawMode: Boolean = false,
+    rectHint: String = "Drag to select the area to edit",
     onConfirm: (EditSelection) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -92,7 +96,7 @@ fun AreaSelectionDialog(
     // One-finger drags PAN / pinch-zoom by default; selecting or painting is
     // only possible after switching the toolbar to "Draw". In Move view the
     // image can never be edited by accident.
-    var panMode by remember { mutableStateOf(true) }
+    var panMode by remember { mutableStateOf(!startInDrawMode) }
     val context = LocalContext.current
 
     // Load intrinsic image dimensions so we can compute the actual
@@ -201,7 +205,7 @@ fun AreaSelectionDialog(
                             )
                         }
                         Text(
-                            if (mode == SelectionMode.RECT) "Select area to edit" else "Paint area to keep",
+                            if (mode == SelectionMode.RECT) title else "Paint area to keep",
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             modifier = Modifier.weight(1f),
@@ -243,10 +247,12 @@ fun AreaSelectionDialog(
                             dragEnd = null
                             activeStroke = null
                         }
-                        OverlayChip(
-                            text = "Brush",
-                            selected = mode == SelectionMode.BRUSH
-                        ) { mode = SelectionMode.BRUSH }
+                        if (allowBrush) {
+                            OverlayChip(
+                                text = "Brush",
+                                selected = mode == SelectionMode.BRUSH
+                            ) { mode = SelectionMode.BRUSH }
+                        }
                         Spacer(Modifier.weight(1f))
                         // Gesture mode: Move (default, pans + pinch-zooms, never
                         // edits) or Draw (select / paint).
@@ -551,7 +557,7 @@ fun AreaSelectionDialog(
                                         panMode ->
                                             "Move view — drag to pan, pinch to zoom, tap Draw to select"
                                         mode == SelectionMode.RECT ->
-                                            "Drag to select the area to edit"
+                                            rectHint
                                         else ->
                                             "Paint the area to keep — tap Move to pan the view"
                                     },

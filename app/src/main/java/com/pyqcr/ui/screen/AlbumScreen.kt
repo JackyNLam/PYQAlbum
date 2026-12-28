@@ -98,6 +98,7 @@ import com.pyqcr.data.repository.AlbumRepository
 import com.pyqcr.data.repository.TrashedMedia
 import com.pyqcr.ui.component.*
 import com.pyqcr.data.db.FolderInfo
+import com.pyqcr.ui.util.BatchMediaHelper
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.ui.viewmodel.AlbumViewModel
 import com.pyqcr.ui.viewmodel.FolderSortMode
@@ -146,6 +147,7 @@ fun AlbumScreen(
     onNavigateToVault: () -> Unit = {},
     onNavigateToAlbums: () -> Unit = {},
     onNavigateToAiTag: () -> Unit = {},
+    onNavigateToActionMenu: () -> Unit = {},
     viewModel: AlbumViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -204,6 +206,7 @@ fun AlbumScreen(
             "ai_rating" -> onNavigateToAiSelection()
             "ai_tag" -> onNavigateToAiTag()
             "vault" -> onNavigateToVault()
+            "action_menu" -> onNavigateToActionMenu()
         }
     }
 
@@ -258,6 +261,12 @@ fun AlbumScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     // Add the current multi-selection to a named album
     var showAddToAlbumDialog by remember { mutableStateOf(false) }
+    var showMoveToAlbumDialog by remember { mutableStateOf(false) }
+    var showBatchInfoDialog by remember { mutableStateOf(false) }
+    var batchTextResult by remember { mutableStateOf<String?>(null) }
+    var batchTextEmpty by remember { mutableStateOf(false) }
+    var batchQrResults by remember { mutableStateOf<List<QrScanResult>?>(null) }
+    var batchQrEmpty by remember { mutableStateOf(false) }
     // "AI Rating" batch menu: when the selection already has AI scores, ask the
     // user whether they want to toggle the queue or remove the stored AI info.
     var showAiRatingChoiceDialog by remember { mutableStateOf(false) }
@@ -1714,6 +1723,12 @@ fun AlbumScreen(
                         selected = false,
                         onClick = { pendingDrawerNav = "wechat_grid" }
                     )
+                    DrawerItem(
+                        icon = Icons.Default.Tune,
+                        label = "Action Menu",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "action_menu" }
+                    )
 
                     DrawerSectionLabel("AI")
                     DrawerItem(
@@ -2233,284 +2248,252 @@ fun AlbumScreen(
                         onRestore = {
                             launchBinRestore(selectedImageUris.toList())
                         },
-                        onCollage = { openCollageDialog() },
-                        onTag = {
-                            showTagDialog = true
-                        },
-                        onRate = {
-                            showRateDialog = true
-                        },
-                        onSelectForAi = {
-                            // If any selected image already has an AI score, ask
-                            // what the user wants: toggle the AI Rating queue, or
-                            // remove the stored AI info. No scores → plain toggle.
-                            val hasAiScore = contextImages.any {
-                                it.uri in selectedImageUris && (it.aiScore ?: 0f) > 0f
-                            }
-                            if (hasAiScore) {
-                                showAiRatingChoiceDialog = true
-                            } else {
-                                toggleAiRatingSelection()
-                            }
-                        },
-                        onAddToAlbum = { showAddToAlbumDialog = true },
-                        onSelectForAiTag = {
-                            AiTagSelectionStore.add(context, selectedImageUris)
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    "Added ${selectedImageUris.size} item(s) to the AI Tag queue"
-                                )
-                            }
-                        },
-                        onCopyTo = {
-                            destinationDialogOp = "copy"
-                            showDestinationDialog = true
-                        },
-                        onMoveTo = {
-                            destinationDialogOp = "move"
-                            showDestinationDialog = true
-                        },
-                        onMoveToVault = {
-                            // Copy into the vault (no encryption — the vault's
-                            // app-private storage already hides them), then drop
-                            // the gallery originals SILENTLY: the vault copy is
-                            // byte-verified, so no system trash dialog is needed.
-                            val uris = selectedImageUris.toList()
-                            if (uris.isNotEmpty()) {
-                                scope.launch {
-                                    var ok = 0
-                                    val importedUris = mutableListOf<String>()
-                                    for (uri in uris) {
-                                        val name = VaultStorage.galleryDisplayName(context, uri)
-                                        val result = withContext(Dispatchers.IO) {
-                                            VaultStorage.importFromGallery(
-                                                context = context,
-                                                uri = uri,
-                                                displayName = name
-                                            )
-                                        }
-                                        if (result) {
-                                            ok++
-                                            importedUris.add(uri)
-                                        }
-                                    }
-                                    if (ok == 0) {
-                                        snackbarHostState.showSnackbar("Could not move images to the vault")
-                                        return@launch
-                                    }
-                                    val removed = withContext(Dispatchers.IO) {
-                                        FileOperationHelper.deleteMoveSources(context, importedUris)
-                                    }
-                                    if (removed.isNotEmpty()) viewModel.deleteImages(removed)
-                                    val kept = importedUris.size - removed.size
-                                    snackbarHostState.showSnackbar(
-                                        if (kept == 0) {
-                                            "Moved ${removed.size} image(s) to the vault"
-                                        } else {
-                                            "Moved ${removed.size} image(s) to the vault — " +
-                                                "$kept original(s) kept"
-                                        }
-                                    )
-                                    isMultiSelectMode = false
-                                    selectedImageUris = emptySet()
-                                    viewModel.refreshImages()
-                                }
-                            }
-                        },
-                        onDelete = {
-                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                                performDelete()
-                            } else {
-                                showDeleteDialog = true
-                            }
-                        },
-                        onShare = {
-                            val uris = selectedImageUris.toList()
-                            if (uris.isNotEmpty()) {
-                                try {
-                                    val parsed = uris.map { Uri.parse(it) }
-                                    val types = parsed.mapNotNull {
-                                        context.contentResolver.getType(it)
-                                    }.distinct()
-                                    val hasVideo = uris.any { it.contains("/video/") }
-                                    val mime = when {
-                                        parsed.size == 1 ->
-                                            types.firstOrNull() ?: if (hasVideo) "video/*" else "image/*"
-                                        types.isNotEmpty() && types.all { it.startsWith("image/") } -> "image/*"
-                                        types.isNotEmpty() && types.all { it.startsWith("video/") } -> "video/*"
-                                        hasVideo -> "*/*"
-                                        else -> "image/*"
-                                    }
-                                    val intent = if (parsed.size == 1) {
-                                        Intent(Intent.ACTION_SEND).apply {
-                                            type = mime
-                                            putExtra(Intent.EXTRA_STREAM, parsed[0])
-                                            clipData = ClipData.newUri(
-                                                context.contentResolver, "shared", parsed[0]
-                                            )
-                                        }
-                                    } else {
-                                        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                            type = mime
-                                            putParcelableArrayListExtra(
-                                                Intent.EXTRA_STREAM,
-                                                ArrayList(parsed)
-                                            )
-                                            clipData = ClipData.newUri(
-                                                context.contentResolver, "shared", parsed[0]
-                                            ).apply {
-                                                parsed.drop(1).forEach { addItem(ClipData.Item(it)) }
-                                            }
-                                        }
-                                    }
-                                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    context.startActivity(
-                                        Intent.createChooser(intent, "Share")
-                                    )
-                                } catch (e: Exception) {
+                        onAction = { key ->
+                            when (key) {
+                                ActionKey.INFO -> showBatchInfoDialog = true
+                                ActionKey.TAG -> showTagDialog = true
+                                ActionKey.RATE -> showRateDialog = true
+                                ActionKey.FAVOURITE -> {
                                     scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            "Could not share: ${e.message}"
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        onResize = {
-                            showResizeDialog = true
-                        },
-                        onRename = {
-                            val uri = selectedImageUris.firstOrNull()
-                            if (uri != null) openRenameDialog(uri)
-                        },
-                        onAiEdit = {
-                            showAiEditRoleDialog = true
-                        },
-                        onEditImages = {
-                            // Image Edit only offers the photos selected here —
-                            // both as edit targets and as layers.
-                            ImageEditSelectionStore.save(context, selectedImageUris.toList())
-                            isMultiSelectMode = false
-                            selectedImageUris = emptySet()
-                            onNavigateToImageEdit()
-                        },
-                        onWechatGrid = {
-                            // First selected photo = center tile, the rest =
-                            // hidden photos (videos cannot be rendered below).
-                            val uris = selectedImageUris
-                                .filterNot { it.contains("/video/") }
-                                .toList()
-                            if (uris.isEmpty()) {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        "Select at least one photo for WeChat Grid"
-                                    )
-                                }
-                            } else {
-                                WechatGridSelectionStore.add(context, uris)
-                                isMultiSelectMode = false
-                                selectedImageUris = emptySet()
-                                onNavigateToWechatGrid()
-                            }
-                        },
-                        onFavourite = {
-                            scope.launch {
-                                if (!FavouriteStore.supported) {
-                                    snackbarHostState.showSnackbar("Favourite requires Android 11+")
-                                } else {
-                                    val contextUris = selectedImageUris
-                                    if (contextUris.isNotEmpty()) {
-                                        val alreadyFav = favouriteUris.intersect(contextUris)
-                                        val toAdd = contextUris - alreadyFav
-                                        // One of: unmark all already-favourites, or mark
-                                        // the not-yet-favourited selection.
-                                        val (changeUris, changeTarget) =
-                                            if (toAdd.isEmpty() && alreadyFav.isNotEmpty()) {
-                                                Pair(alreadyFav.toList(), false)
-                                            } else {
-                                                Pair(toAdd.toList(), true)
-                                            }
-                                        if (changeUris.isNotEmpty()) {
-                                            // Android 13+: the platform favourite-request
-                                            // dialog is the PRIMARY path — the media
-                                            // provider performs the write itself, which is
-                                            // what OEM galleries (HONOR "My favourites")
-                                            // sync into their own album. Android 11/12 has
-                                            // no favourite dialog, so the direct verified
-                                            // write runs first and only rejected rows fall
-                                            // back to a WRITE-ACCESS request.
-                                            val sender = FavouriteStore.createFavoriteRequest(
-                                                context, changeUris, changeTarget
-                                            )
-                                            if (sender != null) {
-                                                pendingFavouriteMessage = if (changeTarget)
-                                                    "${changeUris.size} marked as favourite"
-                                                else "${changeUris.size} removed from favourites"
-                                                pendingFavouriteUris = changeUris
-                                                pendingFavouriteTarget = changeTarget
-                                                pendingFavouriteNeedsWriteGrant = false
-                                                favouriteLauncher.launch(
-                                                    IntentSenderRequest.Builder(sender).build()
-                                                )
-                                            } else {
-                                                var ok = 0
-                                                val failed = mutableListOf<String>()
-                                                withContext(Dispatchers.IO) {
-                                                    changeUris.forEach {
-                                                        if (FavouriteStore.setFavourite(
-                                                                context, it, changeTarget
+                                        if (!FavouriteStore.supported) {
+                                            snackbarHostState.showSnackbar("Favourite requires Android 11+")
+                                        } else {
+                                            val currentUris = selectedImageUris
+                                            if (currentUris.isNotEmpty()) {
+                                                val alreadyFav = favouriteUris.intersect(currentUris)
+                                                val toAdd = currentUris - alreadyFav
+                                                val (changeUris, changeTarget) =
+                                                    if (toAdd.isEmpty() && alreadyFav.isNotEmpty()) {
+                                                        Pair(alreadyFav.toList(), false)
+                                                    } else {
+                                                        Pair(toAdd.toList(), true)
+                                                    }
+                                                if (changeUris.isNotEmpty()) {
+                                                    val sender = FavouriteStore.createFavoriteRequest(
+                                                        context, changeUris, changeTarget
+                                                    )
+                                                    if (sender != null) {
+                                                        pendingFavouriteMessage = if (changeTarget)
+                                                            "${changeUris.size} marked as favourite"
+                                                        else "${changeUris.size} removed from favourites"
+                                                        pendingFavouriteUris = changeUris
+                                                        pendingFavouriteTarget = changeTarget
+                                                        pendingFavouriteNeedsWriteGrant = false
+                                                        favouriteLauncher.launch(
+                                                            IntentSenderRequest.Builder(sender).build()
+                                                        )
+                                                    } else {
+                                                        var ok = 0
+                                                        val failed = mutableListOf<String>()
+                                                        withContext(Dispatchers.IO) {
+                                                            changeUris.forEach {
+                                                                if (FavouriteStore.setFavourite(
+                                                                        context, it, changeTarget
+                                                                    )
+                                                                ) {
+                                                                    ok++
+                                                                } else {
+                                                                    failed += it
+                                                                }
+                                                            }
+                                                        }
+                                                        favouriteUris = withContext(Dispatchers.IO) {
+                                                            FavouriteStore.loadFavouriteUris(context)
+                                                        }
+                                                        withContext(Dispatchers.IO) {
+                                                            FavouriteStore.syncFavouriteAlbum(
+                                                                context,
+                                                                changeUris.filterNot { it in failed },
+                                                                changeTarget
                                                             )
-                                                        ) {
-                                                            ok++
+                                                        }
+                                                        if (failed.isEmpty()) {
+                                                            snackbarHostState.showSnackbar(
+                                                                "$ok ${if (changeTarget) "marked as favourite" else "removed from favourites"}"
+                                                            )
                                                         } else {
-                                                            failed += it
+                                                            if (ok > 0) {
+                                                                snackbarHostState.showSnackbar(
+                                                                    "$ok ${if (changeTarget) "marked as favourite" else "removed from favourites"}" +
+                                                                        " — ${failed.size} need confirmation"
+                                                                )
+                                                            }
+                                                            val writeSender = FavouriteStore.createWriteAccessRequest(
+                                                                context, failed
+                                                            )
+                                                            if (writeSender != null) {
+                                                                pendingFavouriteMessage = if (changeTarget)
+                                                                    "${failed.size} marked as favourite"
+                                                                else "${failed.size} removed from favourites"
+                                                                pendingFavouriteUris = failed
+                                                                pendingFavouriteTarget = changeTarget
+                                                                pendingFavouriteNeedsWriteGrant = true
+                                                                favouriteLauncher.launch(
+                                                                    IntentSenderRequest.Builder(writeSender).build()
+                                                                )
+                                                            } else {
+                                                                snackbarHostState.showSnackbar(
+                                                                    "Could not update ${failed.size} favourite(s)"
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
-                                                favouriteUris = withContext(Dispatchers.IO) {
-                                                    FavouriteStore.loadFavouriteUris(context)
-                                                }
-                                                // Mirror the rows that were
-                                                // actually written into the
-                                                // physical Favourites album.
-                                                withContext(Dispatchers.IO) {
-                                                    FavouriteStore.syncFavouriteAlbum(
-                                                        context,
-                                                        changeUris.filterNot { it in failed },
-                                                        changeTarget
+                                            }
+                                        }
+                                    }
+                                }
+                                ActionKey.ADD_TO_ALBUM -> showAddToAlbumDialog = true
+                                ActionKey.MOVE_TO_ALBUM -> showMoveToAlbumDialog = true
+                                ActionKey.REMOVE_FROM_ALBUM -> {
+                                    val uris = selectedImageUris.toList()
+                                    if (uris.isNotEmpty()) {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                app.database.albumDao().removeItemsWithUri(uris)
+                                            }
+                                            isMultiSelectMode = false
+                                            selectedImageUris = emptySet()
+                                            snackbarHostState.showSnackbar(
+                                                "Removed ${uris.size} item(s) from albums"
+                                            )
+                                        }
+                                    }
+                                }
+                                ActionKey.TEXT -> {
+                                    val uris = selectedImageUris.toList()
+                                    if (uris.isNotEmpty()) {
+                                        scope.launch {
+                                            val text = BatchMediaHelper.readText(context, uris)
+                                            if (text == null) batchTextEmpty = true
+                                            else batchTextResult = text
+                                        }
+                                    }
+                                }
+                                ActionKey.READ_QR -> {
+                                    val uris = selectedImageUris.toList()
+                                    if (uris.isNotEmpty()) {
+                                        scope.launch {
+                                            val results = BatchMediaHelper.readQr(context, uris)
+                                            if (results.isEmpty()) batchQrEmpty = true
+                                            else batchQrResults = results
+                                        }
+                                    }
+                                }
+                                ActionKey.SHARE -> {
+                                    BatchMediaHelper.share(
+                                        context, selectedImageUris.toList()
+                                    ) { message ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Could not share: $message"
+                                            )
+                                        }
+                                    }
+                                }
+                                ActionKey.DELETE -> {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                        performDelete()
+                                    } else {
+                                        showDeleteDialog = true
+                                    }
+                                }
+                                ActionKey.AI_RATING -> {
+                                    val hasAiScore = contextImages.any {
+                                        it.uri in selectedImageUris && (it.aiScore ?: 0f) > 0f
+                                    }
+                                    if (hasAiScore) {
+                                        showAiRatingChoiceDialog = true
+                                    } else {
+                                        toggleAiRatingSelection()
+                                    }
+                                }
+                                ActionKey.AI_TAG -> {
+                                    AiTagSelectionStore.add(context, selectedImageUris)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            "Added ${selectedImageUris.size} item(s) to the AI Tag queue"
+                                        )
+                                    }
+                                }
+                                ActionKey.AI_EDIT -> showAiEditRoleDialog = true
+                                ActionKey.RESIZE -> showResizeDialog = true
+                                ActionKey.COLLAGE -> openCollageDialog()
+                                ActionKey.EDIT_IMAGES -> {
+                                    ImageEditSelectionStore.save(context, selectedImageUris.toList())
+                                    isMultiSelectMode = false
+                                    selectedImageUris = emptySet()
+                                    onNavigateToImageEdit()
+                                }
+                                ActionKey.WECHAT_GRID -> {
+                                    val uris = selectedImageUris
+                                        .filterNot { it.contains("/video/") }
+                                        .toList()
+                                    if (uris.isEmpty()) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Select at least one photo for WeChat Grid"
+                                            )
+                                        }
+                                    } else {
+                                        WechatGridSelectionStore.add(context, uris)
+                                        isMultiSelectMode = false
+                                        selectedImageUris = emptySet()
+                                        onNavigateToWechatGrid()
+                                    }
+                                }
+                                ActionKey.RENAME -> {
+                                    val uri = selectedImageUris.firstOrNull()
+                                    if (uri != null) openRenameDialog(uri)
+                                }
+                                ActionKey.COPY_TO -> {
+                                    destinationDialogOp = "copy"
+                                    showDestinationDialog = true
+                                }
+                                ActionKey.MOVE_TO -> {
+                                    destinationDialogOp = "move"
+                                    showDestinationDialog = true
+                                }
+                                ActionKey.MOVE_TO_VAULT -> {
+                                    val uris = selectedImageUris.toList()
+                                    if (uris.isNotEmpty()) {
+                                        scope.launch {
+                                            var ok = 0
+                                            val importedUris = mutableListOf<String>()
+                                            for (uri in uris) {
+                                                val name = VaultStorage.galleryDisplayName(context, uri)
+                                                val result = withContext(Dispatchers.IO) {
+                                                    VaultStorage.importFromGallery(
+                                                        context = context,
+                                                        uri = uri,
+                                                        displayName = name
                                                     )
                                                 }
-                                                if (failed.isEmpty()) {
-                                                    snackbarHostState.showSnackbar(
-                                                        "$ok ${if (changeTarget) "marked as favourite" else "removed from favourites"}"
-                                                    )
-                                                } else {
-                                                    if (ok > 0) {
-                                                        snackbarHostState.showSnackbar(
-                                                            "$ok ${if (changeTarget) "marked as favourite" else "removed from favourites"}" +
-                                                                " — ${failed.size} need confirmation"
-                                                        )
-                                                    }
-                                                    val writeSender = FavouriteStore.createWriteAccessRequest(
-                                                        context, failed
-                                                    )
-                                                    if (writeSender != null) {
-                                                        pendingFavouriteMessage = if (changeTarget)
-                                                            "${failed.size} marked as favourite"
-                                                        else "${failed.size} removed from favourites"
-                                                        pendingFavouriteUris = failed
-                                                        pendingFavouriteTarget = changeTarget
-                                                        pendingFavouriteNeedsWriteGrant = true
-                                                        favouriteLauncher.launch(
-                                                            IntentSenderRequest.Builder(writeSender).build()
-                                                        )
-                                                    } else {
-                                                        snackbarHostState.showSnackbar(
-                                                            "Could not update ${failed.size} favourite(s)"
-                                                        )
-                                                    }
+                                                if (result) {
+                                                    ok++
+                                                    importedUris.add(uri)
                                                 }
                                             }
+                                            if (ok == 0) {
+                                                snackbarHostState.showSnackbar("Could not move images to the vault")
+                                                return@launch
+                                            }
+                                            val removed = withContext(Dispatchers.IO) {
+                                                FileOperationHelper.deleteMoveSources(context, importedUris)
+                                            }
+                                            if (removed.isNotEmpty()) viewModel.deleteImages(removed)
+                                            val kept = importedUris.size - removed.size
+                                            snackbarHostState.showSnackbar(
+                                                if (kept == 0) {
+                                                    "Moved ${removed.size} image(s) to the vault"
+                                                } else {
+                                                    "Moved ${removed.size} image(s) to the vault — " +
+                                                        "$kept original(s) kept"
+                                                }
+                                            )
+                                            isMultiSelectMode = false
+                                            selectedImageUris = emptySet()
+                                            viewModel.refreshImages()
                                         }
                                     }
                                 }
@@ -3204,6 +3187,55 @@ fun AlbumScreen(
                         }
                     }
                 )
+            }
+
+            if (showMoveToAlbumDialog) {
+                MoveToAlbumDialog(
+                    uris = selectedImageUris.toList(),
+                    sourceAlbumId = null,
+                    onDismiss = { showMoveToAlbumDialog = false },
+                    onMoved = { albumName, movedCount ->
+                        isMultiSelectMode = false
+                        selectedImageUris = emptySet()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Moved $movedCount item(s) to \"$albumName\""
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (showBatchInfoDialog) {
+                BatchInfoDialog(
+                    uris = selectedImageUris.toList(),
+                    onDismiss = { showBatchInfoDialog = false }
+                )
+            }
+
+            batchTextResult?.let { text ->
+                val uris = selectedImageUris.toList()
+                val label = if (uris.size == 1) {
+                    runCatching {
+                        FileOperationHelper.getFileName(context, uris.first())
+                    }.getOrDefault("Image")
+                } else {
+                    "${uris.size} image(s)"
+                }
+                TextExtractDialog(
+                    label = label,
+                    text = text,
+                    onDismiss = { batchTextResult = null }
+                )
+            }
+            if (batchTextEmpty) {
+                TextExtractEmptyDialog(onDismiss = { batchTextEmpty = false })
+            }
+            batchQrResults?.let { results ->
+                QrCodeResultDialog(results = results, onDismiss = { batchQrResults = null })
+            }
+            if (batchQrEmpty) {
+                QrCodeEmptyDialog(onDismiss = { batchQrEmpty = false })
             }
 
             // Tag dialog — single entry: add a tag or remove one from the selection

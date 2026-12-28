@@ -27,8 +27,11 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Forward
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +49,7 @@ import com.pyqcr.PyqCrApp
 import com.pyqcr.data.db.AlbumEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.BatchMultiSelectBar
 import com.pyqcr.ui.component.CopyMoveDestinationDialog
@@ -76,7 +80,8 @@ fun AlbumViewScreen(
     onImageClick: (String, List<String>) -> Unit,
     onNavigateToImageEdit: () -> Unit = {},
     onNavigateToWechatGrid: () -> Unit = {},
-    onNavigateToAiEdit: () -> Unit = {}
+    onNavigateToAiEdit: () -> Unit = {},
+    onNavigateToActionMenu: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as PyqCrApp
@@ -351,12 +356,14 @@ fun AlbumViewScreen(
     var showNewAlbum by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
     var showExportDialog by remember { mutableStateOf(false) }
+    var exportDialogOp by remember { mutableStateOf("copy") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAlbumMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameTargetId by remember { mutableLongStateOf(-1L) }
     var renameAlbumName by remember { mutableStateOf("") }
     var cardMenuAlbumId by remember { mutableLongStateOf(-1L) }
+    var coverPickerAlbumId by remember { mutableLongStateOf(-1L) }
     val openRenameDialog: (AlbumEntity) -> Unit = { album ->
         renameTargetId = album.id
         renameAlbumName = album.name
@@ -364,8 +371,14 @@ fun AlbumViewScreen(
     }
 
     var pendingExportAlbumFolder by remember { mutableStateOf<String?>(null) }
+    var pendingExportIsMove by remember { mutableStateOf(false) }
 
-    fun exportTo(destDir: java.io.File?, treeUri: android.net.Uri?, albumFolderName: String?) {
+    fun exportTo(
+        destDir: java.io.File?,
+        treeUri: android.net.Uri?,
+        albumFolderName: String?,
+        isMove: Boolean
+    ) {
         val uris = openedUris
         if (uris.isEmpty()) {
             scope.launch { snackbarHostState.showSnackbar("Album is empty") }
@@ -381,11 +394,39 @@ fun AlbumViewScreen(
         val safSubDir = if (targetDir == null) safeFolder else null
         scope.launch {
             val results = withContext(Dispatchers.IO) {
-                FileOperationHelper.batchCopyViaFiles(
-                    context, uris, targetDir, treeUri, safSubDir = safSubDir
-                )
+                if (isMove) {
+                    FileOperationHelper.batchMoveViaFiles(
+                        context, uris, targetDir, treeUri, safSubDir
+                    )
+                } else {
+                    FileOperationHelper.batchCopyViaFiles(
+                        context, uris, targetDir, treeUri, safSubDir = safSubDir
+                    )
+                }
             }
             val ok = results.count { it.second.success }
+            if (isMove) {
+                withContext(Dispatchers.IO) {
+                    for ((src, result) in results) {
+                        if (!result.success) continue
+                        val destination = result.destination ?: continue
+                        if (destination == src) continue
+                        val newUri = FileOperationHelper.resolveNewImageUri(
+                            context, destination, treeUri
+                        )
+                        if (newUri != null && newUri != src) {
+                            app.database.tagDao().moveImageCrossRef(src, newUri)
+                            dao.moveItemUri(src, newUri)
+                        }
+                    }
+                    val needDelete = results
+                        .filter { it.second.success && it.second.sourceNeedsDeletion }
+                        .map { it.first }
+                    if (needDelete.isNotEmpty()) {
+                        FileOperationHelper.deleteMoveSources(context, needDelete)
+                    }
+                }
+            }
             withContext(Dispatchers.IO) {
                 repository.refreshImagesFromMediaStore()
             }
@@ -393,7 +434,10 @@ fun AlbumViewScreen(
                 ?: targetDir?.name
                 ?: treeUri?.lastPathSegment?.substringAfterLast(':')?.ifBlank { "selected folder" }
                 ?: "selected folder"
-            snackbarHostState.showSnackbar("Exported $ok/${uris.size} item(s) to \"$targetName\"")
+            snackbarHostState.showSnackbar(
+                if (isMove) "Moved $ok/${uris.size} item(s) to \"$targetName\""
+                else "Exported $ok/${uris.size} item(s) to \"$targetName\""
+            )
         }
     }
 
@@ -408,8 +452,9 @@ fun AlbumViewScreen(
                 )
             } catch (_: Exception) {
             }
-            exportTo(null, uri, pendingExportAlbumFolder)
+            exportTo(null, uri, pendingExportAlbumFolder, pendingExportIsMove)
             pendingExportAlbumFolder = null
+            pendingExportIsMove = false
         }
     }
 
@@ -459,12 +504,6 @@ fun AlbumViewScreen(
                                 }
                             )
                         }
-                        IconButton(onClick = { showExportDialog = true }) {
-                            Icon(
-                                Icons.Default.ContentCopy,
-                                contentDescription = "Export album to folder"
-                            )
-                        }
                         Box {
                             IconButton(onClick = { showAlbumMenu = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Album menu")
@@ -473,6 +512,50 @@ fun AlbumViewScreen(
                                 expanded = showAlbumMenu,
                                 onDismissRequest = { showAlbumMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Change cover") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Image,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        coverPickerAlbumId = openedAlbum.id
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export to (copy)") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        exportDialogOp = "copy"
+                                        showExportDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move to") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Forward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        exportDialogOp = "move"
+                                        showExportDialog = true
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Rename album") },
                                     leadingIcon = {
@@ -485,6 +568,20 @@ fun AlbumViewScreen(
                                     onClick = {
                                         showAlbumMenu = false
                                         openRenameDialog(openedAlbum)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Action menu settings") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAlbumMenu = false
+                                        onNavigateToActionMenu()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -524,39 +621,28 @@ fun AlbumViewScreen(
                         selectedImageUris = if (allContextSelected) emptySet()
                         else selectedImageUris + albumUris.toSet()
                     },
-                    onCollage = { batchAction = SearchBatchAction.COLLAGE },
-                    onTag = { batchAction = SearchBatchAction.TAG },
-                    onRate = { batchAction = SearchBatchAction.RATE },
-                    onFavourite = { batchAction = SearchBatchAction.FAVOURITE },
-                    onSelectForAi = { batchAction = SearchBatchAction.AI_RATING },
-                    onSelectForAiTag = { batchAction = SearchBatchAction.AI_TAG },
-                    onAddToAlbum = { batchAction = SearchBatchAction.ADD_TO_ALBUM },
-                    onRemoveFromAlbum = {
-                        val uris = selectedImageUris.toList()
-                        val albumId = openedAlbumId
-                        if (uris.isNotEmpty() && albumId >= 0L) {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    uris.forEach { dao.removeItem(albumId, it) }
+                    onAction = { key ->
+                        when (key) {
+                            ActionKey.REMOVE_FROM_ALBUM -> {
+                                val uris = selectedImageUris.toList()
+                                val albumId = openedAlbumId
+                                if (uris.isNotEmpty() && albumId >= 0L) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            uris.forEach { dao.removeItem(albumId, it) }
+                                        }
+                                        selectedImageUris = emptySet()
+                                        isMultiSelectMode = false
+                                        snackbarHostState.showSnackbar(
+                                            "Removed ${uris.size} item(s) from album"
+                                        )
+                                    }
                                 }
-                                selectedImageUris = emptySet()
-                                isMultiSelectMode = false
-                                snackbarHostState.showSnackbar(
-                                    "Removed ${uris.size} item(s) from album"
-                                )
                             }
+                            ActionKey.SHARE -> shareSelected()
+                            else -> batchAction = key.toSearchBatchAction()
                         }
-                    },
-                    onResize = { batchAction = SearchBatchAction.RESIZE },
-                    onRename = { batchAction = SearchBatchAction.RENAME },
-                    onAiEdit = { batchAction = SearchBatchAction.AI_EDIT },
-                    onEditImages = { batchAction = SearchBatchAction.EDIT_IMAGES },
-                    onWechatGrid = { batchAction = SearchBatchAction.WECHAT_GRID },
-                    onCopyTo = { batchAction = SearchBatchAction.COPY },
-                    onMoveTo = { batchAction = SearchBatchAction.MOVE },
-                    onMoveToVault = { batchAction = SearchBatchAction.VAULT },
-                    onDelete = { batchAction = SearchBatchAction.DELETE },
-                    onShare = { shareSelected() }
+                    }
                 )
             }
         },
@@ -618,10 +704,13 @@ fun AlbumViewScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(albums, key = { it.id }) { album ->
-                            val previewUri = itemsByAlbum[album.id]
-                                ?.firstOrNull { it.imageUri in libraryByUri }
-                                ?.imageUri
-                            val count = itemsByAlbum[album.id]?.size ?: 0
+                            val albumItems = itemsByAlbum[album.id].orEmpty()
+                            val previewUri = album.coverUri
+                                ?.takeIf { cover ->
+                                    albumItems.any { it.imageUri == cover } && cover in libraryByUri
+                                }
+                                ?: albumItems.firstOrNull { it.imageUri in libraryByUri }?.imageUri
+                            val count = albumItems.size
                             ElevatedCard(
                                 onClick = {
                                     isMultiSelectMode = false
@@ -723,6 +812,20 @@ fun AlbumViewScreen(
                                         expanded = cardMenuAlbumId == album.id,
                                         onDismissRequest = { cardMenuAlbumId = -1L }
                                     ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Change cover") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Image,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                cardMenuAlbumId = -1L
+                                                coverPickerAlbumId = album.id
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Rename album") },
                                             leadingIcon = {
@@ -931,20 +1034,106 @@ fun AlbumViewScreen(
     }
 
     if (showExportDialog) {
+        val isMove = exportDialogOp == "move"
         CopyMoveDestinationDialog(
-            isCopy = true,
-            title = "Export album to folder",
+            isCopy = !isMove,
+            title = if (isMove) "Move album to folder" else "Export album to folder",
             onDismiss = { showExportDialog = false },
             onPickFolder = { dir ->
                 showExportDialog = false
-                exportTo(dir, null, openedAlbum?.name)
+                exportTo(dir, null, openedAlbum?.name, isMove)
             },
             onPickSystem = {
                 showExportDialog = false
                 pendingExportAlbumFolder = openedAlbum?.name
+                pendingExportIsMove = isMove
                 treeLauncher.launch(null)
             }
         )
+    }
+
+    if (coverPickerAlbumId >= 0L) {
+        val coverAlbum = albums.firstOrNull { it.id == coverPickerAlbumId }
+        if (coverAlbum != null) {
+            val coverUris = allItems
+                .filter { it.albumId == coverAlbum.id }
+                .sortedBy { it.addedAt }
+                .map { it.imageUri }
+                .filter { it in libraryByUri }
+            AlertDialog(
+                onDismissRequest = { coverPickerAlbumId = -1L },
+                title = { Text("Choose cover") },
+                text = {
+                    if (coverUris.isEmpty()) {
+                        Text(
+                            text = "No items in this album",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                        ) {
+                            items(coverUris, key = { it }) { uri ->
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                val albumId = coverAlbum.id
+                                                val name = coverAlbum.name
+                                                coverPickerAlbumId = -1L
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        dao.setAlbumCover(albumId, uri)
+                                                    }
+                                                    snackbarHostState.showSnackbar(
+                                                        "Cover updated for \"$name\""
+                                                    )
+                                                }
+                                            }
+                                        )
+                                ) {
+                                    ImageThumbnail(
+                                        imageUri = uri,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                    )
+                                    if (coverAlbum.coverUri == uri) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .background(
+                                                    MaterialTheme.colorScheme.primary,
+                                                    CircleShape
+                                                )
+                                                .padding(3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "Current cover",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { coverPickerAlbumId = -1L }) { Text("Close") }
+                }
+            )
+        }
     }
 
     if (showDeleteConfirm) {
@@ -983,7 +1172,12 @@ fun AlbumViewScreen(
         onMessage = { text -> scope.launch { snackbarHostState.showSnackbar(text) } },
         onNavigateToImageEdit = onNavigateToImageEdit,
         onNavigateToWechatGrid = onNavigateToWechatGrid,
-        onNavigateToAiEdit = onNavigateToAiEdit
+        onNavigateToAiEdit = onNavigateToAiEdit,
+        sourceAlbumId = openedAlbumId.takeIf { it >= 0L },
+        onAlbumMoved = {
+            selectedImageUris = emptySet()
+            isMultiSelectMode = false
+        }
     )
 }
 
