@@ -140,8 +140,7 @@ fun AppNavGraph() {
                 },
                 onNavigateToImageEdit = { navController.navigate(Routes.IMAGE_EDIT) },
                 onNavigateToWechatGrid = { navController.navigate(Routes.WECHAT_GRID) },
-                onNavigateToAiEdit = { navController.navigate(Routes.AI_EDIT) },
-                onNavigateToActionMenu = { navController.navigate(Routes.ACTION_MENU) }
+                onNavigateToAiEdit = { navController.navigate(Routes.AI_EDIT) }
             )
         }
 

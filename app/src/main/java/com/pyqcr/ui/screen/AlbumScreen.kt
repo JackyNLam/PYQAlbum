@@ -1723,12 +1723,6 @@ fun AlbumScreen(
                         selected = false,
                         onClick = { pendingDrawerNav = "wechat_grid" }
                     )
-                    DrawerItem(
-                        icon = Icons.Default.Tune,
-                        label = "Action Menu",
-                        selected = false,
-                        onClick = { pendingDrawerNav = "action_menu" }
-                    )
 
                     DrawerSectionLabel("AI")
                     DrawerItem(
@@ -1767,6 +1761,14 @@ fun AlbumScreen(
                             selectedTagName = null
                             scope.launch { drawerState.close() }
                         }
+                    )
+
+                    DrawerSectionLabel("Settings")
+                    DrawerItem(
+                        icon = Icons.Default.Tune,
+                        label = "Action Menu",
+                        selected = false,
+                        onClick = { pendingDrawerNav = "action_menu" }
                     )
 
                     Spacer(Modifier.height(20.dp))

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Sort
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,8 +79,7 @@ fun AlbumViewScreen(
     onImageClick: (String, List<String>) -> Unit,
     onNavigateToImageEdit: () -> Unit = {},
     onNavigateToWechatGrid: () -> Unit = {},
-    onNavigateToAiEdit: () -> Unit = {},
-    onNavigateToActionMenu: () -> Unit = {}
+    onNavigateToAiEdit: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as PyqCrApp
@@ -527,7 +525,7 @@ fun AlbumViewScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Export to (copy)") },
+                                    text = { Text("Copy to") },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Default.ContentCopy,
@@ -568,20 +566,6 @@ fun AlbumViewScreen(
                                     onClick = {
                                         showAlbumMenu = false
                                         openRenameDialog(openedAlbum)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Action menu settings") },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Tune,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        showAlbumMenu = false
-                                        onNavigateToActionMenu()
                                     }
                                 )
                                 DropdownMenuItem(

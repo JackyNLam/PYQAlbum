@@ -132,6 +132,10 @@ fun ActionGroup.icon(): ImageVector? = when (this) {
     ActionGroup.ORGANIZE -> Icons.Default.Folder
 }
 
+/** Keeps entries in contiguous group blocks (Top level first), preserving order inside each. */
+fun normalizeActionMenuEntries(entries: List<ActionMenuEntry>): List<ActionMenuEntry> =
+    ActionGroup.entries.flatMap { group -> entries.filter { it.group == group } }
+
 object ActionMenuPrefs {
     const val PREFS_NAME = "pyqcr_action_menu"
     const val KEY_LAYOUT = "layout_v1"
@@ -152,11 +156,12 @@ object ActionMenuPrefs {
         // Any action missing from an older/incomplete layout is appended so
         // both menus always expose the complete function set.
         DefaultActionMenuEntries.filter { it.action !in seen }.forEach { parsed += it }
-        return parsed
+        return normalizeActionMenuEntries(parsed)
     }
 
     fun save(context: Context, entries: List<ActionMenuEntry>) {
-        val encoded = entries.joinToString(";") { "${it.action.name}:${it.group.name}" }
+        val normalized = normalizeActionMenuEntries(entries)
+        val encoded = normalized.joinToString(";") { "${it.action.name}:${it.group.name}" }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_LAYOUT, encoded).apply()
     }
