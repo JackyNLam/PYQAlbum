@@ -68,7 +68,6 @@ import com.pyqcr.data.db.ImageTagCrossRef
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
-import com.pyqcr.ui.component.ActionGroup
 import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
@@ -85,7 +84,7 @@ import com.pyqcr.ui.component.TextExtractDialog
 import com.pyqcr.ui.component.TextExtractEmptyDialog
 import com.pyqcr.ui.component.VideoPlayer
 import com.pyqcr.ui.component.icon
-import com.pyqcr.ui.component.rememberActionMenuEntries
+import com.pyqcr.ui.component.rememberActionMenuConfig
 import com.pyqcr.ui.util.BatchMediaHelper
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.util.AiTagSelectionStore
@@ -103,6 +102,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Saves the zoom pan offset across activity recreation (switching to another
@@ -185,8 +187,8 @@ fun ImageDetailScreen(
     var ratingDraft by remember { mutableFloatStateOf(0f) }
     var showAddToAlbumDialog by remember { mutableStateOf(false) }
     var showMoveToAlbumDialog by remember { mutableStateOf(false) }
-    var expandedActionGroup by remember { mutableStateOf<ActionGroup?>(null) }
-    val actionMenuEntries = rememberActionMenuEntries()
+    var expandedActionLevelId by remember { mutableStateOf<String?>(null) }
+    val actionMenuConfig = rememberActionMenuConfig()
     // Set when a move destination failed the write probe — the picker below
     // opens so the write can succeed through a granted tree instead.
     var retryFolderPick by remember(imageUri) { mutableStateOf<File?>(null) }
@@ -1207,6 +1209,8 @@ fun ImageDetailScreen(
                 sizeBytes = it.sizeBytes,
                 dateAdded = it.dateAdded,
                 folderName = it.folderName,
+                dateTaken = it.dateTaken,
+                dateModified = it.dateModified,
                 aiScore = it.aiScore,
                 aiReason = it.aiReason
             )
@@ -1525,69 +1529,63 @@ fun ImageDetailScreen(
                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            val renderedGroups = mutableListOf<ActionGroup>()
-                            actionMenuEntries.forEach { entry ->
-                                if (entry.group == ActionGroup.TOP) {
-                                    val active = when (entry.action) {
-                                        ActionKey.FAVOURITE -> isFavourite
-                                        ActionKey.AI_RATING -> imageUri in aiSelectedUris
-                                        ActionKey.AI_EDIT -> aiEditSource || aiEditTarget
-                                        ActionKey.TEXT -> textExtracting
-                                        ActionKey.READ_QR -> qrScanning
-                                        else -> false
-                                    }
-                                    val label = when (entry.action) {
-                                        ActionKey.TEXT -> if (textExtracting) "Reading…" else "Text"
-                                        ActionKey.READ_QR -> if (qrScanning) "Reading…" else "Read QR"
-                                        else -> entry.action.label
-                                    }
-                                    val tint = when {
-                                        entry.action == ActionKey.FAVOURITE && isFavourite ->
-                                            Color(0xFFE91E63)
-                                        entry.action == ActionKey.DELETE -> Color(0xFFFF6E6E)
-                                        else -> Color.White
-                                    }
+                            actionMenuConfig.topEntries.forEach { entry ->
+                                val active = when (entry.action) {
+                                    ActionKey.FAVOURITE -> isFavourite
+                                    ActionKey.AI_RATING -> imageUri in aiSelectedUris
+                                    ActionKey.AI_EDIT -> aiEditSource || aiEditTarget
+                                    ActionKey.TEXT -> textExtracting
+                                    ActionKey.READ_QR -> qrScanning
+                                    else -> false
+                                }
+                                val label = when (entry.action) {
+                                    ActionKey.TEXT -> if (textExtracting) "Reading…" else "Text"
+                                    ActionKey.READ_QR -> if (qrScanning) "Reading…" else "Read QR"
+                                    else -> entry.action.label
+                                }
+                                val tint = when {
+                                    entry.action == ActionKey.FAVOURITE && isFavourite ->
+                                        Color(0xFFE91E63)
+                                    entry.action == ActionKey.DELETE -> Color(0xFFFF6E6E)
+                                    else -> Color.White
+                                }
+                                DetailIconButton(
+                                    entry.action.icon(),
+                                    label,
+                                    active = active,
+                                    tint = tint
+                                ) { handleDetailAction(entry.action) }
+                            }
+                            actionMenuConfig.levels.filterNot { it.isTop }.forEach { level ->
+                                val levelIcon = level.icon() ?: Icons.Default.MoreVert
+                                Box {
                                     DetailIconButton(
-                                        entry.action.icon(),
-                                        label,
-                                        active = active,
-                                        tint = tint
-                                    ) { handleDetailAction(entry.action) }
-                                } else if (entry.group !in renderedGroups) {
-                                    renderedGroups += entry.group
-                                    val group = entry.group
-                                    val groupIcon = group.icon() ?: Icons.Default.MoreVert
-                                    Box {
-                                        DetailIconButton(
-                                            groupIcon,
-                                            group.label,
-                                            active = expandedActionGroup == group
-                                        ) {
-                                            expandedActionGroup =
-                                                if (expandedActionGroup == group) null else group
-                                        }
-                                        DropdownMenu(
-                                            expanded = expandedActionGroup == group,
-                                            onDismissRequest = { expandedActionGroup = null }
-                                        ) {
-                                            actionMenuEntries
-                                                .filter { it.group == group }
-                                                .forEach { item ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(item.action.label) },
-                                                        leadingIcon = {
-                                                            Icon(
-                                                                item.action.icon(),
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        },
-                                                        onClick = {
-                                                            expandedActionGroup = null
-                                                            handleDetailAction(item.action)
-                                                        }
+                                        levelIcon,
+                                        level.label,
+                                        active = expandedActionLevelId == level.id
+                                    ) {
+                                        expandedActionLevelId =
+                                            if (expandedActionLevelId == level.id) null else level.id
+                                    }
+                                    DropdownMenu(
+                                        expanded = expandedActionLevelId == level.id,
+                                        onDismissRequest = { expandedActionLevelId = null }
+                                    ) {
+                                        actionMenuConfig.entriesFor(level.id).forEach { item ->
+                                            DropdownMenuItem(
+                                                text = { Text(item.action.label) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        item.action.icon(),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
                                                     )
+                                                },
+                                                onClick = {
+                                                    expandedActionLevelId = null
+                                                    handleDetailAction(item.action)
                                                 }
+                                            )
                                         }
                                     }
                                 }
@@ -1760,6 +1758,18 @@ fun ImageDetailScreen(
                                 if (durationMs > 0L) {
                                     DetailChip("⏱ ${formatDuration(durationMs)}")
                                 }
+                            }
+                            val modifiedSeconds = imageItem?.dateModified?.takeIf { it > 0L }
+                                ?: videoMeta?.dateModified?.takeIf { it > 0L }
+                            if (modifiedSeconds != null) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Last modified: " +
+                                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                            .format(Date(modifiedSeconds * 1000L)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             Surface(

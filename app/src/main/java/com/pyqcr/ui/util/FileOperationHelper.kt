@@ -211,7 +211,8 @@ object FileOperationHelper {
         val width: Int,
         val height: Int,
         val sizeBytes: Long,
-        val durationMs: Long
+        val durationMs: Long,
+        val dateModified: Long = 0L
     )
 
     /**
@@ -229,6 +230,7 @@ object FileOperationHelper {
         var height = 0
         var size = 0L
         var duration = 0L
+        var dateModified = 0L
 
         try {
             val projection = arrayOf(
@@ -237,6 +239,7 @@ object FileOperationHelper {
                 MediaStore.Video.Media.HEIGHT,
                 MediaStore.Video.Media.SIZE,
                 MediaStore.Video.Media.DURATION,
+                MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME
             )
             context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
@@ -251,6 +254,8 @@ object FileOperationHelper {
                     if (sizeIdx >= 0) size = c.getLong(sizeIdx)
                     val durationIdx = c.getColumnIndex(MediaStore.Video.Media.DURATION)
                     if (durationIdx >= 0) duration = c.getLong(durationIdx)
+                    val modifiedIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    if (modifiedIdx >= 0) dateModified = c.getLong(modifiedIdx)
                     val folderIdx = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
                     if (folderIdx >= 0) folder = c.getString(folderIdx)
                 }
@@ -305,7 +310,7 @@ object FileOperationHelper {
         ) {
             return null
         }
-        return VideoMetadata(name, folder, width, height, size, duration)
+        return VideoMetadata(name, folder, width, height, size, duration, dateModified)
     }
 
     // ---------- MediaStore RELATIVE_PATH (zero-permission standard collections) ----------

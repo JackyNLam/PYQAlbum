@@ -1,6 +1,7 @@
 package com.pyqcr.ui.component
 
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +17,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.pyqcr.ui.util.FileOperationHelper
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private data class BatchInfoRow(
+    val name: String,
+    val size: Long,
+    val dateModified: Long
+)
 
 /** Simple metadata summary for a batch selection. */
 @Composable
@@ -33,10 +43,22 @@ fun BatchInfoDialog(
                 context.contentResolver.openAssetFileDescriptor(Uri.parse(raw), "r")
                     ?.use { it.length } ?: -1L
             }.getOrDefault(-1L)
-            name to size
+            val modified = runCatching {
+                context.contentResolver.query(
+                    Uri.parse(raw),
+                    arrayOf(MediaStore.MediaColumns.DATE_MODIFIED),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val index = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    if (index >= 0 && cursor.moveToFirst()) cursor.getLong(index) else 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+            BatchInfoRow(name, size, modified)
         }
     }
-    val totalSize = rows.map { it.second }.filter { it > 0L }.sum()
+    val totalSize = rows.map { it.size }.filter { it > 0L }.sum()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -51,13 +73,22 @@ fun BatchInfoDialog(
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
                 ) {
-                    items(rows) { (name, size) ->
+                    items(rows) { row ->
+                        val details = buildList {
+                            if (row.size > 0L) add(formatBatchSize(row.size))
+                            if (row.dateModified > 0L) {
+                                add(
+                                    "modified " + SimpleDateFormat(
+                                        "yyyy-MM-dd HH:mm",
+                                        Locale.getDefault()
+                                    ).format(Date(row.dateModified * 1000L))
+                                )
+                            }
+                        }
                         Text(
-                            text = if (size > 0L) "$name · ${formatBatchSize(size)}" else name,
+                            text = if (details.isEmpty()) row.name else "${row.name} · ${details.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2
                         )
@@ -77,7 +108,7 @@ private fun formatBatchSize(bytes: Long): String {
     val mb = kb * 1024
     return when {
         bytes >= mb -> String.format("%.1f MB", bytes / mb)
-        bytes >= kb -> String.format("%.1f KB", bytes / kb)
+        bytes >= kb -> String.format("%.0f KB", bytes / kb)
         else -> "$bytes B"
     }
 }

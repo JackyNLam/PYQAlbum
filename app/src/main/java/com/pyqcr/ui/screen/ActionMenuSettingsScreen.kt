@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -32,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,70 +51,110 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.pyqcr.ui.component.ActionGroup
 import com.pyqcr.ui.component.ActionKey
+import com.pyqcr.ui.component.ActionMenuConfig
 import com.pyqcr.ui.component.ActionMenuEntry
+import com.pyqcr.ui.component.ActionMenuLevel
 import com.pyqcr.ui.component.ActionMenuPrefs
-import com.pyqcr.ui.component.DefaultActionMenuEntries
+import com.pyqcr.ui.component.DefaultActionMenuConfig
+import com.pyqcr.ui.component.TopActionLevelId
 import com.pyqcr.ui.component.icon
-import com.pyqcr.ui.component.normalizeActionMenuEntries
+import com.pyqcr.ui.component.normalizeActionMenuConfig
 
 /**
  * Editor for the action layout shared by the batch selection menu and the
- * photo detail swipe-up bar. Top-level actions are listed first and can be
- * reordered among themselves; any action can be promoted to the top level or
- * moved between submenus.
+ * photo detail swipe-up bar. Levels can be created, renamed, deleted and
+ * reordered; actions can be reordered inside a level or moved between levels.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActionMenuSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var entries by remember { mutableStateOf(ActionMenuPrefs.load(context)) }
+    var config by remember { mutableStateOf(ActionMenuPrefs.load(context)) }
     var showAddTopLevel by remember { mutableStateOf(false) }
+    var levelToRename by remember { mutableStateOf<ActionMenuLevel?>(null) }
+    var levelToDelete by remember { mutableStateOf<ActionMenuLevel?>(null) }
+    var newLevelName by remember { mutableStateOf("") }
 
-    fun update(next: List<ActionMenuEntry>) {
-        val normalized = normalizeActionMenuEntries(next)
-        entries = normalized
+    fun update(next: ActionMenuConfig) {
+        val normalized = normalizeActionMenuConfig(next)
+        config = normalized
         ActionMenuPrefs.save(context, normalized)
     }
 
-    fun moveWithinGroup(action: ActionKey, delta: Int) {
-        val item = entries.firstOrNull { it.action == action } ?: return
-        val indices = entries.indices.filter { entries[it].group == item.group }
-        val pos = indices.indexOfFirst { entries[it].action == action }
+    fun moveWithinLevel(action: ActionKey, levelId: String, delta: Int) {
+        val levelEntries = config.entriesFor(levelId)
+        val pos = levelEntries.indexOfFirst { it.action == action }
         val targetPos = pos + delta
-        if (pos < 0 || targetPos !in indices.indices) return
-        val next = entries.toMutableList()
-        val from = indices[pos]
-        val to = indices[targetPos]
-        val tmp = next[from]
-        next[from] = next[to]
-        next[to] = tmp
-        update(next)
+        if (pos < 0 || targetPos !in levelEntries.indices) return
+        val reordered = levelEntries.toMutableList()
+        val temp = reordered[pos]
+        reordered[pos] = reordered[targetPos]
+        reordered[targetPos] = temp
+        val entries = config.entries.toMutableList()
+        val firstIndex = entries.indexOfFirst { it.levelId == levelId }
+        entries.removeAll(levelEntries.toSet())
+        entries.addAll(firstIndex, reordered)
+        update(config.copy(entries = entries))
     }
 
-    fun changeGroup(action: ActionKey, group: ActionGroup) {
-        val current = entries.firstOrNull { it.action == action } ?: return
-        if (current.group == group) return
-        val without = entries.filter { it.action != action }
-        val lastInGroup = without.indexOfLast { it.group == group }
-        val insertAt = if (lastInGroup >= 0) {
-            lastInGroup + 1
+    fun changeLevel(action: ActionKey, levelId: String) {
+        val current = config.entries.firstOrNull { it.action == action } ?: return
+        if (current.levelId == levelId) return
+        val without = config.entries.filter { it.action != action }
+        val levelEntries = without.filter { it.levelId == levelId }
+        val insertAt = if (levelEntries.isEmpty()) {
+            without.indexOfFirst { entry ->
+                config.levels.indexOfFirst { it.id == entry.levelId } >
+                    config.levels.indexOfFirst { it.id == levelId }
+            }.let { if (it < 0) without.size else it }
         } else {
-            val laterGroups = ActionGroup.entries
-                .dropWhile { it != group }
-                .drop(1)
-                .toSet()
-            without.indexOfFirst { it.group in laterGroups }
-                .let { if (it < 0) without.size else it }
+            without.indexOf(levelEntries.last()) + 1
         }
-        val next = without.toMutableList()
-        next.add(insertAt, current.copy(group = group))
-        update(next)
+        val entries = without.toMutableList()
+        entries.add(insertAt, current.copy(levelId = levelId))
+        update(config.copy(entries = entries))
+    }
+
+    fun moveLevel(levelId: String, delta: Int) {
+        val movable = config.levels.filterNot { it.isTop }
+        val pos = movable.indexOfFirst { it.id == levelId }
+        val targetPos = pos + delta
+        if (pos < 0 || targetPos !in movable.indices) return
+        val reordered = movable.toMutableList()
+        val temp = reordered[pos]
+        reordered[pos] = reordered[targetPos]
+        reordered[targetPos] = temp
+        update(config.copy(levels = listOf(config.topLevel) + reordered))
+    }
+
+    fun addLevel() {
+        val label = newLevelName.trim()
+        if (label.isEmpty() || config.levels.any { it.label.equals(label, ignoreCase = true) }) return
+        val id = "level_${System.currentTimeMillis()}"
+        update(config.copy(levels = config.levels + ActionMenuLevel(id, label)))
+        newLevelName = ""
+    }
+
+    fun renameLevel(level: ActionMenuLevel, label: String) {
+        val clean = label.trim()
+        if (clean.isEmpty() || config.levels.any {
+                it.id != level.id && it.label.equals(clean, ignoreCase = true)
+            }
+        ) return
+        update(config.copy(levels = config.levels.map { if (it.id == level.id) it.copy(label = clean) else it }))
+    }
+
+    fun deleteLevel(level: ActionMenuLevel) {
+        if (level.isTop) return
+        val entries = config.entries.map { entry ->
+            if (entry.levelId == level.id) entry.copy(levelId = TopActionLevelId) else entry
+        }
+        update(config.copy(levels = config.levels.filterNot { it.id == level.id }, entries = entries))
     }
 
     if (showAddTopLevel) {
-        val candidates = entries.filter { it.group != ActionGroup.TOP }
+        val candidates = config.entries.filter { it.levelId != TopActionLevelId }
         AlertDialog(
             onDismissRequest = { showAddTopLevel = false },
             title = { Text("Add to top level") },
@@ -124,22 +167,15 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
                             TextButton(
                                 onClick = {
                                     showAddTopLevel = false
-                                    changeGroup(entry.action, ActionGroup.TOP)
+                                    changeLevel(entry.action, TopActionLevelId)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    entry.action.icon(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(entry.action.icon(), contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
+                                Text(entry.action.label, modifier = Modifier.weight(1f))
                                 Text(
-                                    text = entry.action.label,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = entry.group.label,
+                                    config.levels.firstOrNull { it.id == entry.levelId }?.label.orEmpty(),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -150,6 +186,48 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(onClick = { showAddTopLevel = false }) { Text("Close") }
+            }
+        )
+    }
+
+    levelToRename?.let { level ->
+        var renameValue by remember(level.id) { mutableStateOf(level.label) }
+        AlertDialog(
+            onDismissRequest = { levelToRename = null },
+            title = { Text("Rename level") },
+            text = {
+                OutlinedTextField(
+                    value = renameValue,
+                    onValueChange = { renameValue = it },
+                    singleLine = true,
+                    label = { Text("Level name") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameLevel(level, renameValue)
+                    levelToRename = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { levelToRename = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    levelToDelete?.let { level ->
+        AlertDialog(
+            onDismissRequest = { levelToDelete = null },
+            title = { Text("Delete \"${level.label}\"?") },
+            text = { Text("Its actions will be moved to the top level.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteLevel(level)
+                    levelToDelete = null
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { levelToDelete = null }) { Text("Cancel") }
             }
         )
     }
@@ -166,7 +244,7 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
                 actions = {
                     IconButton(onClick = {
                         ActionMenuPrefs.reset(context)
-                        entries = DefaultActionMenuEntries
+                        config = DefaultActionMenuConfig
                     }) {
                         Icon(Icons.Default.Restore, contentDescription = "Reset to default")
                     }
@@ -175,75 +253,116 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(vertical = 4.dp)
         ) {
-            item(key = "header_top") {
-                SectionHeader(
-                    title = "Top level",
-                    subtitle = "Shown directly in the batch selection menu and the photo detail " +
-                        "swipe-up bar. Add as many actions as you want and reorder them here."
-                )
-            }
-            val topEntries = entries.filter { it.group == ActionGroup.TOP }
-            itemsIndexed(topEntries, key = { _, item -> item.action.name }) { index, entry ->
-                ActionEntryRow(
-                    entry = entry,
-                    canMoveUp = index > 0,
-                    canMoveDown = index < topEntries.lastIndex,
-                    onMoveUp = { moveWithinGroup(entry.action, -1) },
-                    onMoveDown = { moveWithinGroup(entry.action, 1) },
-                    onGroupChange = { changeGroup(entry.action, it) }
-                )
-            }
-            item(key = "add_top_level") {
-                Column {
-                    OutlinedButton(
-                        onClick = { showAddTopLevel = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Add action to top level")
-                    }
-                    HorizontalDivider()
+            config.levels.forEachIndexed { levelIndex, level ->
+                val isTop = level.isTop
+                val levelEntries = config.entriesFor(level.id)
+                item(key = "header_${level.id}") {
+                    SectionHeader(
+                        title = level.label,
+                        subtitle = if (isTop) {
+                            "Shown directly in the batch selection menu and the photo detail swipe-up bar."
+                        } else {
+                            "Open this level, then choose one of its actions."
+                        },
+                        icon = level.icon(),
+                        trailing = {
+                            if (!isTop) {
+                                IconButton(
+                                    onClick = { levelToRename = level },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Rename level", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { levelToDelete = level },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete level", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { moveLevel(level.id, -1) },
+                                    enabled = !isTop && levelIndex > 1,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move level up", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { moveLevel(level.id, 1) },
+                                    enabled = !isTop && levelIndex < config.levels.lastIndex,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move level down", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    )
                 }
-            }
-
-            ActionGroup.entries.filter { it != ActionGroup.TOP }.forEach { group ->
-                val groupEntries = entries.filter { it.group == group }
-                item(key = "header_${group.name}") {
-                    SectionHeader(title = group.label, icon = group.icon())
-                }
-                if (groupEntries.isEmpty()) {
-                    item(key = "empty_${group.name}") {
+                if (levelEntries.isEmpty()) {
+                    item(key = "empty_${level.id}") {
                         Text(
-                            text = "No actions in this submenu. Use the group button on any " +
-                                "action to move it here.",
+                            text = "No actions in this level. Use the level button on an action to move it here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
                 } else {
-                    itemsIndexed(groupEntries, key = { _, item -> item.action.name }) { index, entry ->
+                    itemsIndexed(levelEntries, key = { _, item -> item.action.name }) { index, entry ->
                         ActionEntryRow(
                             entry = entry,
+                            levels = config.levels,
                             canMoveUp = index > 0,
-                            canMoveDown = index < groupEntries.lastIndex,
-                            onMoveUp = { moveWithinGroup(entry.action, -1) },
-                            onMoveDown = { moveWithinGroup(entry.action, 1) },
-                            onGroupChange = { changeGroup(entry.action, it) }
+                            canMoveDown = index < levelEntries.lastIndex,
+                            onMoveUp = { moveWithinLevel(entry.action, level.id, -1) },
+                            onMoveDown = { moveWithinLevel(entry.action, level.id, 1) },
+                            onLevelChange = { changeLevel(entry.action, it) }
                         )
                     }
+                }
+                if (isTop) {
+                    item(key = "add_top_level") {
+                        Column {
+                            OutlinedButton(
+                                onClick = { showAddTopLevel = true },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Add action to top level")
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+
+            item(key = "add_level") {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newLevelName,
+                            onValueChange = { newLevelName = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("New level name") }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { addLevel() },
+                            enabled = newLevelName.isNotBlank()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add level")
+                        }
+                    }
+                    Text(
+                        text = "New levels appear after the existing levels. Use the arrow buttons to reorder them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
             }
         }
@@ -254,37 +373,29 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
 private fun SectionHeader(
     title: String,
     subtitle: String? = null,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    trailing: (@Composable () -> Unit)? = null
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
             }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
             )
+            trailing?.invoke()
         }
         if (subtitle != null) {
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(4.dp))
         HorizontalDivider()
@@ -294,102 +405,61 @@ private fun SectionHeader(
 @Composable
 private fun ActionEntryRow(
     entry: ActionMenuEntry,
+    levels: List<ActionMenuLevel>,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onGroupChange: (ActionGroup) -> Unit
+    onLevelChange: (String) -> Unit
 ) {
-    var showGroupMenu by remember { mutableStateOf(false) }
+    var showLevelMenu by remember { mutableStateOf(false) }
+    val currentLevel = levels.firstOrNull { it.id == entry.levelId }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            entry.action.icon(),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp)
-        )
+        Icon(entry.action.icon(), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
-        Text(
-            text = entry.action.label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
+        Text(entry.action.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         Box {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (entry.group == ActionGroup.TOP)
-                    MaterialTheme.colorScheme.surfaceVariant
-                else MaterialTheme.colorScheme.primaryContainer
+                color = if (entry.levelId == TopActionLevelId) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primaryContainer
             ) {
                 TextButton(
-                    onClick = { showGroupMenu = true },
+                    onClick = { showLevelMenu = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier.height(30.dp)
                 ) {
-                    Text(
-                        text = entry.group.label,
-                        style = MaterialTheme.typography.labelSmall
-                    )
+                    Text(currentLevel?.label ?: "Unknown", style = MaterialTheme.typography.labelSmall)
                 }
             }
-            DropdownMenu(
-                expanded = showGroupMenu,
-                onDismissRequest = { showGroupMenu = false }
-            ) {
-                ActionGroup.entries.forEach { group ->
+            DropdownMenu(expanded = showLevelMenu, onDismissRequest = { showLevelMenu = false }) {
+                levels.forEach { level ->
                     DropdownMenuItem(
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(group.label, modifier = Modifier.weight(1f))
-                                if (group == entry.group) {
+                                Text(level.label, modifier = Modifier.weight(1f))
+                                if (level.id == entry.levelId) {
                                     Spacer(Modifier.width(8.dp))
-                                    Icon(
-                                        Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
                             }
                         },
                         onClick = {
-                            showGroupMenu = false
-                            onGroupChange(group)
+                            showLevelMenu = false
+                            onLevelChange(level.id)
                         }
                     )
                 }
             }
         }
-        IconButton(
-            onClick = onMoveUp,
-            enabled = canMoveUp,
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                Icons.Default.ArrowUpward,
-                contentDescription = "Move up",
-                modifier = Modifier.size(18.dp)
-            )
+        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
         }
-        IconButton(
-            onClick = onMoveDown,
-            enabled = canMoveDown,
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                Icons.Default.ArrowDownward,
-                contentDescription = "Move down",
-                modifier = Modifier.size(18.dp)
-            )
+        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
         }
     }
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-    )
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 }

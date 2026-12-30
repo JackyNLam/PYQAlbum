@@ -1,5 +1,6 @@
 package com.pyqcr.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -13,6 +14,8 @@ data class ImageEntity(
     val sizeBytes: Long,
     val dateAdded: Long,
     val folderName: String,
+    @ColumnInfo(defaultValue = "0") val dateTaken: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val dateModified: Long = 0L,
     val aiScore: Float? = null,             // AI score (1-100), optional
     val aiReason: String? = null            // AI description/reason, optional
 )

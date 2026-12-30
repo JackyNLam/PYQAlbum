@@ -61,44 +61,65 @@ enum class ActionKey(val label: String) {
     MOVE_TO_VAULT("Move to Vault")
 }
 
-/** Submenu slots the user can assign each action to. */
-enum class ActionGroup(val label: String) {
-    TOP("Top level"),
-    AI("AI"),
-    TOOLS("Tools"),
-    ORGANIZE("Organize")
-}
+/** A user-visible level in the action menu. The top level is always first. */
+data class ActionMenuLevel(
+    val id: String,
+    val label: String,
+    val isTop: Boolean = false
+)
 
 data class ActionMenuEntry(
     val action: ActionKey,
-    val group: ActionGroup
+    val levelId: String
 )
 
-/** Same complete action set (and order) for both menus, keeping them in sync. */
-val DefaultActionMenuEntries: List<ActionMenuEntry> = listOf(
-    ActionMenuEntry(ActionKey.INFO, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.TAG, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.RATE, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.FAVOURITE, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.ADD_TO_ALBUM, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.MOVE_TO_ALBUM, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.REMOVE_FROM_ALBUM, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.TEXT, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.READ_QR, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.SHARE, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.DELETE, ActionGroup.TOP),
-    ActionMenuEntry(ActionKey.AI_RATING, ActionGroup.AI),
-    ActionMenuEntry(ActionKey.AI_TAG, ActionGroup.AI),
-    ActionMenuEntry(ActionKey.AI_EDIT, ActionGroup.AI),
-    ActionMenuEntry(ActionKey.RESIZE, ActionGroup.TOOLS),
-    ActionMenuEntry(ActionKey.COLLAGE, ActionGroup.TOOLS),
-    ActionMenuEntry(ActionKey.EDIT_IMAGES, ActionGroup.TOOLS),
-    ActionMenuEntry(ActionKey.WECHAT_GRID, ActionGroup.TOOLS),
-    ActionMenuEntry(ActionKey.RENAME, ActionGroup.ORGANIZE),
-    ActionMenuEntry(ActionKey.COPY_TO, ActionGroup.ORGANIZE),
-    ActionMenuEntry(ActionKey.MOVE_TO, ActionGroup.ORGANIZE),
-    ActionMenuEntry(ActionKey.MOVE_TO_VAULT, ActionGroup.ORGANIZE)
+data class ActionMenuConfig(
+    val levels: List<ActionMenuLevel>,
+    val entries: List<ActionMenuEntry>
+) {
+    val topLevel: ActionMenuLevel get() = levels.first { it.isTop }
+    val topEntries: List<ActionMenuEntry>
+        get() = entries.filter { it.levelId == topLevel.id }
+    fun entriesFor(levelId: String): List<ActionMenuEntry> =
+        entries.filter { it.levelId == levelId }
+}
+
+val TopActionLevelId = "top"
+
+val DefaultActionMenuLevels: List<ActionMenuLevel> = listOf(
+    ActionMenuLevel(TopActionLevelId, "Top level", isTop = true),
+    ActionMenuLevel("level_ai", "AI"),
+    ActionMenuLevel("level_tools", "Tools"),
+    ActionMenuLevel("level_organize", "Organize")
 )
+
+/** Same complete action set for both menus, keeping them in sync. */
+val DefaultActionMenuEntries: List<ActionMenuEntry> = listOf(
+    ActionMenuEntry(ActionKey.INFO, TopActionLevelId),
+    ActionMenuEntry(ActionKey.TAG, TopActionLevelId),
+    ActionMenuEntry(ActionKey.RATE, TopActionLevelId),
+    ActionMenuEntry(ActionKey.FAVOURITE, TopActionLevelId),
+    ActionMenuEntry(ActionKey.ADD_TO_ALBUM, TopActionLevelId),
+    ActionMenuEntry(ActionKey.MOVE_TO_ALBUM, TopActionLevelId),
+    ActionMenuEntry(ActionKey.REMOVE_FROM_ALBUM, TopActionLevelId),
+    ActionMenuEntry(ActionKey.TEXT, TopActionLevelId),
+    ActionMenuEntry(ActionKey.READ_QR, TopActionLevelId),
+    ActionMenuEntry(ActionKey.SHARE, TopActionLevelId),
+    ActionMenuEntry(ActionKey.DELETE, TopActionLevelId),
+    ActionMenuEntry(ActionKey.AI_RATING, "level_ai"),
+    ActionMenuEntry(ActionKey.AI_TAG, "level_ai"),
+    ActionMenuEntry(ActionKey.AI_EDIT, "level_ai"),
+    ActionMenuEntry(ActionKey.RESIZE, "level_tools"),
+    ActionMenuEntry(ActionKey.COLLAGE, "level_tools"),
+    ActionMenuEntry(ActionKey.EDIT_IMAGES, "level_tools"),
+    ActionMenuEntry(ActionKey.WECHAT_GRID, "level_tools"),
+    ActionMenuEntry(ActionKey.RENAME, "level_organize"),
+    ActionMenuEntry(ActionKey.COPY_TO, "level_organize"),
+    ActionMenuEntry(ActionKey.MOVE_TO, "level_organize"),
+    ActionMenuEntry(ActionKey.MOVE_TO_VAULT, "level_organize")
+)
+
+val DefaultActionMenuConfig = ActionMenuConfig(DefaultActionMenuLevels, DefaultActionMenuEntries)
 
 fun ActionKey.icon(): ImageVector = when (this) {
     ActionKey.INFO -> Icons.Default.Info
@@ -125,68 +146,149 @@ fun ActionKey.icon(): ImageVector = when (this) {
     ActionKey.MOVE_TO_VAULT -> Icons.Default.Lock
 }
 
-fun ActionGroup.icon(): ImageVector? = when (this) {
-    ActionGroup.TOP -> null
-    ActionGroup.AI -> Icons.Default.AutoAwesome
-    ActionGroup.TOOLS -> Icons.Default.Build
-    ActionGroup.ORGANIZE -> Icons.Default.Folder
+fun ActionMenuLevel.icon(): ImageVector? = when (id) {
+    "level_ai" -> Icons.Default.AutoAwesome
+    "level_tools" -> Icons.Default.Build
+    "level_organize" -> Icons.Default.Folder
+    else -> null
 }
 
-/** Keeps entries in contiguous group blocks (Top level first), preserving order inside each. */
-fun normalizeActionMenuEntries(entries: List<ActionMenuEntry>): List<ActionMenuEntry> =
-    ActionGroup.entries.flatMap { group -> entries.filter { it.group == group } }
+/**
+ * Keeps the top level first and every level's actions in contiguous blocks.
+ * Level order and actions inside each level are preserved.
+ */
+fun normalizeActionMenuConfig(config: ActionMenuConfig): ActionMenuConfig {
+    val top = config.levels.firstOrNull { it.isTop } ?: DefaultActionMenuLevels.first()
+    val otherLevels = config.levels.filterNot { it.isTop }
+    val levels = listOf(top) + otherLevels
+    val levelIds = levels.map { it.id }.toSet()
+    val entries = levels.flatMap { level ->
+        config.entries.filter { it.levelId == level.id }
+    }.toMutableList()
+    val missing = config.entries.filter { it.levelId !in levelIds }
+    if (missing.isNotEmpty()) {
+        entries.addAll(missing.map { it.copy(levelId = top.id) })
+    }
+    return ActionMenuConfig(levels, entries)
+}
 
 object ActionMenuPrefs {
     const val PREFS_NAME = "pyqcr_action_menu"
     const val KEY_LAYOUT = "layout_v1"
+    const val KEY_LEVELS = "levels_v2"
+    const val KEY_CONFIG = "config_v2"
 
-    fun load(context: Context): List<ActionMenuEntry> {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAYOUT, null) ?: return DefaultActionMenuEntries
+    fun load(context: Context): ActionMenuConfig {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawConfig = prefs.getString(KEY_CONFIG, null)
+        if (!rawConfig.isNullOrBlank()) {
+            val config = decodeConfig(rawConfig)
+            if (config != null) return normalizeActionMenuConfig(config)
+        }
+        return migrateLegacy(context, prefs)
+    }
+
+    fun save(context: Context, config: ActionMenuConfig) {
+        val normalized = normalizeActionMenuConfig(config)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CONFIG, encodeConfig(normalized))
+            .apply()
+    }
+
+    fun reset(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LAYOUT)
+            .remove(KEY_LEVELS)
+            .remove(KEY_CONFIG)
+            .apply()
+    }
+
+    private fun migrateLegacy(context: Context, prefs: SharedPreferences): ActionMenuConfig {
+        val raw = prefs.getString(KEY_LAYOUT, null) ?: return DefaultActionMenuConfig
+        val groupToLevel = mapOf(
+            "TOP" to TopActionLevelId,
+            "AI" to "level_ai",
+            "TOOLS" to "level_tools",
+            "ORGANIZE" to "level_organize"
+        )
         val parsed = mutableListOf<ActionMenuEntry>()
         val seen = mutableSetOf<ActionKey>()
         for (part in raw.split(';')) {
             val pieces = part.split(':')
             if (pieces.size != 2) continue
             val action = runCatching { ActionKey.valueOf(pieces[0]) }.getOrNull() ?: continue
-            val group = runCatching { ActionGroup.valueOf(pieces[1]) }.getOrNull() ?: continue
-            if (seen.add(action)) parsed += ActionMenuEntry(action, group)
+            val levelId = groupToLevel[pieces[1]] ?: continue
+            if (seen.add(action)) parsed += ActionMenuEntry(action, levelId)
         }
-        if (parsed.isEmpty()) return DefaultActionMenuEntries
-        // Any action missing from an older/incomplete layout is appended so
-        // both menus always expose the complete function set.
+        if (parsed.isEmpty()) return DefaultActionMenuConfig
         DefaultActionMenuEntries.filter { it.action !in seen }.forEach { parsed += it }
-        return normalizeActionMenuEntries(parsed)
+        val config = ActionMenuConfig(DefaultActionMenuLevels, parsed)
+        save(context, config)
+        return config
     }
 
-    fun save(context: Context, entries: List<ActionMenuEntry>) {
-        val normalized = normalizeActionMenuEntries(entries)
-        val encoded = normalized.joinToString(";") { "${it.action.name}:${it.group.name}" }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LAYOUT, encoded).apply()
+    /**
+     * Compact, delimiter-safe format:
+     * levels=id|label|isTop;;entries=ACTION|levelId
+     */
+    private fun encodeConfig(config: ActionMenuConfig): String {
+        val levels = config.levels.joinToString(";") { level ->
+            val safeLabel = level.label.replace("|", "／").replace(";", "／")
+            "${level.id}|$safeLabel|${level.isTop}"
+        }
+        val entries = config.entries.joinToString(";") { "${it.action.name}|${it.levelId}" }
+        return "$levels;;$entries"
     }
 
-    fun reset(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().remove(KEY_LAYOUT).apply()
+    private fun decodeConfig(raw: String): ActionMenuConfig? {
+        val parts = raw.split(";;")
+        if (parts.size != 2) return null
+        val levels = mutableListOf<ActionMenuLevel>()
+        for (part in parts[0].split(';')) {
+            if (part.isBlank()) continue
+            val pieces = part.split('|')
+            if (pieces.size != 3) return null
+            levels += ActionMenuLevel(pieces[0], pieces[1], pieces[2].toBoolean())
+        }
+        if (levels.none { it.isTop } || levels.count { it.isTop } != 1) return null
+        val entries = mutableListOf<ActionMenuEntry>()
+        val seen = mutableSetOf<ActionKey>()
+        for (part in parts[1].split(';')) {
+            if (part.isBlank()) continue
+            val pieces = part.split('|')
+            if (pieces.size != 2) return null
+            val action = runCatching { ActionKey.valueOf(pieces[0]) }.getOrNull() ?: continue
+            if (seen.add(action)) entries += ActionMenuEntry(action, pieces[1])
+        }
+        val validLevelIds = levels.map { it.id }.toSet()
+        val missing = DefaultActionMenuEntries.filter { it.action !in seen }
+        missing.forEach { entry ->
+            val levelId = entry.levelId.takeIf { it in validLevelIds } ?: TopActionLevelId
+            entries += entry.copy(levelId = levelId)
+        }
+        return ActionMenuConfig(levels, entries)
     }
 }
 
 /** Loads the shared action layout and refreshes when the settings screen saves. */
 @Composable
-fun rememberActionMenuEntries(): List<ActionMenuEntry> {
+fun rememberActionMenuConfig(): ActionMenuConfig {
     val context = LocalContext.current
-    var entries by remember { mutableStateOf(ActionMenuPrefs.load(context)) }
+    var config by remember { mutableStateOf(ActionMenuPrefs.load(context)) }
     DisposableEffect(context) {
         val prefs: SharedPreferences =
             context.getSharedPreferences(ActionMenuPrefs.PREFS_NAME, Context.MODE_PRIVATE)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == ActionMenuPrefs.KEY_LAYOUT) {
-                entries = ActionMenuPrefs.load(context)
+            if (key == null || key == ActionMenuPrefs.KEY_CONFIG ||
+                key == ActionMenuPrefs.KEY_LAYOUT
+            ) {
+                config = ActionMenuPrefs.load(context)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    return entries
+    return config
 }

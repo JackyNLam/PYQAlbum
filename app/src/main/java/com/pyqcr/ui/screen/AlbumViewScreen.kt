@@ -68,6 +68,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class AlbumListSortMode {
+    CREATED_DESC,
+    CREATED_ASC,
+    NAME_ASC,
+    NAME_DESC,
+    ITEM_COUNT_DESC,
+    ITEM_COUNT_ASC,
+    LAST_MODIFIED_DESC,
+    LAST_MODIFIED_ASC
+}
+
 /**
  * Album View: named albums collected from the folder grid and the search
  * results. Inside an album every item can be exported (copied) to a folder.
@@ -125,6 +136,40 @@ fun AlbumViewScreen(
         openedUris.mapNotNull { libraryByUri[it] }
     }
     val albumUris = remember(openedItems) { openedItems.map { it.uri } }
+
+    val albumListPrefs = remember { context.getSharedPreferences("pyqcr_sort", 0) }
+    var albumListSortMode by remember {
+        mutableStateOf(
+            try {
+                AlbumListSortMode.valueOf(
+                    albumListPrefs.getString("album_list_sort_mode", AlbumListSortMode.CREATED_DESC.name)!!
+                )
+            } catch (e: Exception) {
+                AlbumListSortMode.CREATED_DESC
+            }
+        )
+    }
+    LaunchedEffect(albumListSortMode) {
+        albumListPrefs.edit().putString("album_list_sort_mode", albumListSortMode.name).apply()
+    }
+    val albumItemsByAlbum = remember(allItems) { allItems.groupBy { it.albumId } }
+    val sortedAlbums = remember(albums, albumItemsByAlbum, libraryByUri, albumListSortMode) {
+        val itemCount = { albumId: Long -> albumItemsByAlbum[albumId]?.size ?: 0 }
+        val lastModified = { albumId: Long ->
+            albumItemsByAlbum[albumId]?.mapNotNull { libraryByUri[it.imageUri]?.dateModified }
+                ?.maxOrNull() ?: 0L
+        }
+        when (albumListSortMode) {
+            AlbumListSortMode.CREATED_DESC -> albums.sortedByDescending { it.createdAt }
+            AlbumListSortMode.CREATED_ASC -> albums.sortedBy { it.createdAt }
+            AlbumListSortMode.NAME_ASC -> albums.sortedBy { it.name.lowercase() }
+            AlbumListSortMode.NAME_DESC -> albums.sortedByDescending { it.name.lowercase() }
+            AlbumListSortMode.ITEM_COUNT_DESC -> albums.sortedByDescending { itemCount(it.id) }
+            AlbumListSortMode.ITEM_COUNT_ASC -> albums.sortedBy { itemCount(it.id) }
+            AlbumListSortMode.LAST_MODIFIED_DESC -> albums.sortedByDescending { lastModified(it.id) }
+            AlbumListSortMode.LAST_MODIFIED_ASC -> albums.sortedBy { lastModified(it.id) }
+        }
+    }
 
     // Sort + Group by inside an album — same options and grouping rules as the
     // folder view, with Album View's own persisted preferences.
@@ -585,6 +630,45 @@ fun AlbumViewScreen(
                                 )
                             }
                         }
+                    } else {
+                        Box {
+                            var showAlbumListSortMenu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { showAlbumListSortMenu = true }) {
+                                Icon(Icons.Default.Sort, contentDescription = "Sort albums")
+                            }
+                            DropdownMenu(
+                                expanded = showAlbumListSortMenu,
+                                onDismissRequest = { showAlbumListSortMenu = false }
+                            ) {
+                                listOf(
+                                    "Newest first" to AlbumListSortMode.CREATED_DESC,
+                                    "Oldest first" to AlbumListSortMode.CREATED_ASC,
+                                    "Name ↑" to AlbumListSortMode.NAME_ASC,
+                                    "Name ↓" to AlbumListSortMode.NAME_DESC,
+                                    "Item count ↓" to AlbumListSortMode.ITEM_COUNT_DESC,
+                                    "Item count ↑" to AlbumListSortMode.ITEM_COUNT_ASC,
+                                    "Last modified ↓" to AlbumListSortMode.LAST_MODIFIED_DESC,
+                                    "Last modified ↑" to AlbumListSortMode.LAST_MODIFIED_ASC
+                                ).forEach { (label, mode) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            albumListSortMode = mode
+                                            showAlbumListSortMenu = false
+                                        },
+                                        trailingIcon = if (albumListSortMode == mode) {
+                                            {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else null
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             )
@@ -675,9 +759,7 @@ fun AlbumViewScreen(
                         )
                     }
                 } else {
-                    val itemsByAlbum = remember(allItems) {
-                        allItems.groupBy { it.albumId }
-                    }
+                    val itemsByAlbum = albumItemsByAlbum
                     Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         state = albumListGridState,
@@ -687,7 +769,7 @@ fun AlbumViewScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(albums, key = { it.id }) { album ->
+                        items(sortedAlbums, key = { it.id }) { album ->
                             val albumItems = itemsByAlbum[album.id].orEmpty()
                             val previewUri = album.coverUri
                                 ?.takeIf { cover ->

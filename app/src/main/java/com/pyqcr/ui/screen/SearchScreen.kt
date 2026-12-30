@@ -252,16 +252,16 @@ fun SearchScreen(
                 (name.isEmpty() || item.displayName.lowercase().contains(name)) &&
                     (folder.isEmpty() || item.folderName.lowercase().contains(folder)) &&
                     (albumUriSet == null || item.uri in albumUriSet) &&
-                    (from == null || item.dateAdded >= from) &&
-                    (to == null || item.dateAdded <= to) &&
+                    (from == null || itemSearchDate(item) >= from) &&
+                    (to == null || itemSearchDate(item) < to) &&
                     (minBytes == null || item.sizeBytes >= minBytes.toLong()) &&
                     (maxBytes == null || item.sizeBytes <= maxBytes.toLong()) &&
                     (query.minRating <= 0f || item.rating >= query.minRating) &&
                     (query.minAiScore <= 0f || (item.aiScore ?: -1f) >= query.minAiScore)
             }
             when (sort) {
-                SearchSort.NEWEST -> matched.sortedByDescending { it.dateAdded }
-                SearchSort.OLDEST -> matched.sortedBy { it.dateAdded }
+                SearchSort.NEWEST -> matched.sortedByDescending { itemSearchDate(it) }
+                SearchSort.OLDEST -> matched.sortedBy { itemSearchDate(it) }
                 SearchSort.NAME -> matched.sortedBy { it.displayName.lowercase() }
                 SearchSort.SIZE_BIG -> matched.sortedByDescending { it.sizeBytes }
                 SearchSort.SIZE_SMALL -> matched.sortedBy { it.sizeBytes }
@@ -489,11 +489,27 @@ fun SearchScreen(
                     }
                     val badFrom = dateFrom.isNotBlank() && parseDateBound(dateFrom, false) == null
                     val badTo = dateTo.isNotBlank() && parseDateBound(dateTo, true) == null
+                    val reversedRange = !badFrom && !badTo &&
+                        parseDateBound(dateFrom, false)?.let { from ->
+                            parseDateBound(dateTo, true)?.let { to -> from >= to }
+                        } == true
                     if (badFrom || badTo) {
                         Text(
                             "Date needs yyyy-MM-dd, yyyy-MM or yyyy",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (reversedRange) {
+                        Text(
+                            "From date must not be later than To date",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else {
+                        Text(
+                            "Dates use each photo's capture date",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(
@@ -806,7 +822,7 @@ private fun SearchResultRow(
             )
             val caption = StringBuilder(item.folderName)
                 .append(" · ")
-                .append(formatSearchDate(item.dateAdded))
+                .append(formatSearchDate(itemSearchDate(item) / 1000L))
             if (item.sizeBytes > 0L) caption.append(" · ").append(formatSearchSize(item.sizeBytes))
             if (item.uri.contains("/video/")) caption.append(" · video")
             if (item.width > 0 && item.height > 0) {
@@ -853,11 +869,9 @@ private fun SearchResultRow(
 }
 
 /**
- * Parses a typed date into epoch seconds — `dateAdded` is stored in seconds.
- * Accepts yyyy-MM-dd, yyyy-MM and yyyy with either - or /; [endOfDay] widens
- * the bound to the last moment of that day / month / year so "To: 2025" keeps
- * the whole year. Returns null when the text is not a date yet, which leaves
- * the criterion unused instead of emptying the results mid-typing.
+ * Parses a typed date into epoch milliseconds in the device's local time zone.
+ * The lower bound is inclusive; the upper bound is the start of the next day,
+ * month or year, so filtering uses the unambiguous interval [from, to).
  */
 private fun parseDateBound(text: String, endOfDay: Boolean): Long? {
     val value = text.trim()
@@ -878,19 +892,20 @@ private fun parseDateBound(text: String, endOfDay: Boolean): Long? {
         }
         val calendar = Calendar.getInstance().apply { time = parsed }
         if (endOfDay) {
-            if (precision == Calendar.YEAR) calendar.set(Calendar.MONTH, Calendar.DECEMBER)
-            calendar.set(
-                Calendar.DAY_OF_MONTH,
-                calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
-            )
-            calendar.set(Calendar.HOUR_OF_DAY, 23)
-            calendar.set(Calendar.MINUTE, 59)
-            calendar.set(Calendar.SECOND, 59)
+            when (precision) {
+                Calendar.DAY_OF_MONTH -> calendar.add(Calendar.DAY_OF_MONTH, 1)
+                Calendar.MONTH -> calendar.add(Calendar.MONTH, 1)
+                else -> calendar.add(Calendar.YEAR, 1)
+            }
         }
-        return calendar.timeInMillis / 1000L
+        return calendar.timeInMillis
     }
     return null
 }
+
+/** MediaStore's capture date is in milliseconds; fall back to the added date. */
+private fun itemSearchDate(item: ImageItem): Long =
+    if (item.dateTaken > 0L) item.dateTaken else item.dateAdded * 1000L
 
 private fun formatSearchDate(epochSeconds: Long): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(epochSeconds * 1000L))

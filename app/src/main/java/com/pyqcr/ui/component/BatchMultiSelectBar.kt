@@ -60,8 +60,8 @@ fun BatchMultiSelectBar(
     onAction: (ActionKey) -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    var openGroup by remember { mutableStateOf<ActionGroup?>(null) }
-    val entries = rememberActionMenuEntries()
+    var openLevelId by remember { mutableStateOf<String?>(null) }
+    val config = rememberActionMenuConfig()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -79,14 +79,14 @@ fun BatchMultiSelectBar(
             // Small action button — left side
             Box {
                 IconButton(
-                    onClick = { openGroup = null; showMenu = true },
+                    onClick = { openLevelId = null; showMenu = true },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "Actions", modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(
                     expanded = showMenu,
-                    onDismissRequest = { showMenu = false; openGroup = null }
+                    onDismissRequest = { showMenu = false; openLevelId = null }
                 ) {
                     DropdownMenuItem(
                         onClick = { showMenu = false; onSelectAll() },
@@ -115,69 +115,67 @@ fun BatchMultiSelectBar(
                         )
                     } else {
                         HorizontalDivider()
-                        val group = openGroup
-                        if (group == null) {
-                            val renderedGroups = mutableSetOf<ActionGroup>()
-                            entries.forEach { entry ->
-                                if (entry.group == ActionGroup.TOP) {
-                                    val isDelete = entry.action == ActionKey.DELETE
-                                    DropdownMenuItem(
-                                        onClick = {
-                                            showMenu = false
-                                            onAction(entry.action)
-                                        },
-                                        text = {
-                                            Text(
-                                                entry.action.label,
-                                                color = if (isDelete) MaterialTheme.colorScheme.error
-                                                else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                entry.action.icon(),
-                                                contentDescription = null,
-                                                tint = if (isDelete) MaterialTheme.colorScheme.error
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    )
-                                } else if (renderedGroups.add(entry.group)) {
-                                    DropdownMenuItem(
-                                        onClick = { openGroup = entry.group },
-                                        text = { GroupLabel(entry.group.label) },
-                                        leadingIcon = {
-                                            val icon = entry.group.icon()
-                                            if (icon != null) {
-                                                Icon(
-                                                    icon,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        } else {
-                            DropdownMenuItem(
-                                onClick = { openGroup = null },
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
-                                        Text(group.label, modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            )
-                            HorizontalDivider()
-                            entries.filter { it.group == group }.forEach { entry ->
+                        val openLevel = openLevelId?.let { id -> config.levels.firstOrNull { it.id == id } }
+                        if (openLevel == null) {
+                            config.topEntries.forEach { entry ->
                                 val isDelete = entry.action == ActionKey.DELETE
                                 DropdownMenuItem(
                                     onClick = {
                                         showMenu = false
-                                        openGroup = null
+                                        onAction(entry.action)
+                                    },
+                                    text = {
+                                        Text(
+                                            entry.action.label,
+                                            color = if (isDelete) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            entry.action.icon(),
+                                            contentDescription = null,
+                                            tint = if (isDelete) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                )
+                            }
+                            config.levels.filterNot { it.isTop }.forEach { level ->
+                                DropdownMenuItem(
+                                    onClick = { openLevelId = level.id },
+                                    text = { GroupLabel(level.label) },
+                                    leadingIcon = {
+                                        val icon = level.icon()
+                                        if (icon != null) {
+                                            Icon(
+                                                icon,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        } else {
+                            DropdownMenuItem(
+                                onClick = { openLevelId = null },
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
+                                        Text(openLevel.label, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            )
+                            HorizontalDivider()
+                            config.entriesFor(openLevel.id).forEach { entry ->
+                                val isDelete = entry.action == ActionKey.DELETE
+                                DropdownMenuItem(
+                                    onClick = {
+                                        showMenu = false
+                                        openLevelId = null
                                         onAction(entry.action)
                                     },
                                     text = {

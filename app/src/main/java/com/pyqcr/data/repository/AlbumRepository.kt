@@ -196,7 +196,8 @@ class AlbumRepository(
                 } else if (old.displayName != entity.displayName ||
                     old.folderName != entity.folderName ||
                     old.width != entity.width || old.height != entity.height ||
-                    old.sizeBytes != entity.sizeBytes || old.dateAdded != entity.dateAdded
+                    old.sizeBytes != entity.sizeBytes || old.dateAdded != entity.dateAdded ||
+                    old.dateTaken != entity.dateTaken || old.dateModified != entity.dateModified
                 ) {
                     // Metadata changed — preserve the user's rating / AI info.
                     toUpdate.add(entity.copy(
@@ -454,6 +455,8 @@ class AlbumRepository(
         MediaStore.Images.Media.HEIGHT,
         MediaStore.Images.Media.SIZE,
         MediaStore.Images.Media.DATE_ADDED,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.DATE_MODIFIED,
         MediaStore.Images.Media.BUCKET_DISPLAY_NAME
     )
 
@@ -465,6 +468,8 @@ class AlbumRepository(
         MediaStore.Video.Media.HEIGHT,
         MediaStore.Video.Media.SIZE,
         MediaStore.Video.Media.DATE_ADDED,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.DATE_MODIFIED,
         MediaStore.Video.Media.BUCKET_DISPLAY_NAME
     )
 
@@ -516,6 +521,8 @@ class AlbumRepository(
             val heightCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
             val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
             val dateCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+            val dateTakenCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+            val dateModifiedCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val folderCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             // Only the recycle-bin trash queries (API 30+) request the row's
             // volume; every other caller leaves the column unprojected (-1).
@@ -543,6 +550,8 @@ class AlbumRepository(
                 val height = c.getInt(heightCol)
                 val size = c.getLong(sizeCol)
                 val dateAdded = c.getLong(dateCol)
+                val dateTaken = c.getLong(dateTakenCol)
+                val dateModified = c.getLong(dateModifiedCol)
                 val folderName = c.getString(folderCol) ?: "Unknown"
 
                 images.add(
@@ -553,6 +562,8 @@ class AlbumRepository(
                         height = height,
                         sizeBytes = size,
                         dateAdded = dateAdded,
+                        dateTaken = dateTaken,
+                        dateModified = dateModified,
                         folderName = folderName
                     )
                 )
@@ -569,6 +580,8 @@ class AlbumRepository(
         height = height,
         sizeBytes = sizeBytes,
         dateAdded = dateAdded,
+        dateTaken = dateTaken,
+        dateModified = dateModified,
         folderName = folderName,
         aiScore = aiScore,
         aiReason = aiReason
