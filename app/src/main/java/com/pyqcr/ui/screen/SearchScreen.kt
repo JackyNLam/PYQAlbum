@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,19 +55,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -281,6 +288,26 @@ fun SearchScreen(
     }
 
     val resultUris = remember(results) { results.map { it.uri } }
+    val resultListState = rememberLazyListState()
+    var pendingResultAnchor by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingResultOffset by rememberSaveable { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, applied) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val anchorUri = pendingResultAnchor
+                if (anchorUri != null) {
+                    val index = results.indexOfFirst { it.uri == anchorUri }
+                    if (index >= 0) {
+                        resultListState.scrollToItem(index, pendingResultOffset)
+                    }
+                    pendingResultAnchor = null
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     /** Quick date chips write the two fields, so the range stays editable. */
     fun setLastDays(days: Int) {
@@ -691,6 +718,7 @@ fun SearchScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = resultListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
@@ -705,6 +733,8 @@ fun SearchScreen(
                                             selection = if (checked) selection - item.uri
                                             else selection + item.uri
                                         } else {
+                                            pendingResultAnchor = item.uri
+                                            pendingResultOffset = 0
                                             onImageClick(item.uri, resultUris)
                                         }
                                     },

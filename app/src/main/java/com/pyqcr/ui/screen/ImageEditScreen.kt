@@ -61,6 +61,7 @@ import kotlinx.coroutines.withContext
 private enum class EditTool(val label: String, val icon: ImageVector) {
     CROP("Crop", Icons.Default.Crop),
     PEN("Pen", Icons.Default.Brush),
+    HIGHLIGHT("Highlighter", Icons.Default.Edit),
     PIXELATE("Pixelate", Icons.Default.BlurOn),
     CUTOUT("Reveal", Icons.Default.Gesture),
     TEXT("Text", Icons.Default.TextFields)
@@ -77,6 +78,14 @@ private val PenColors = listOf(
     AndroidColor.BLACK
 )
 
+private val HighlighterColors = listOf(
+    0xFFFFEB3B.toInt(),
+    0xFF4CAF50.toInt(),
+    0xFF03A9F4.toInt(),
+    0xFFFF7043.toInt(),
+    0xFFE91E63.toInt()
+)
+
 private val TextSizeChoices = listOf(
     "Small" to 0.03f,
     "Medium" to 0.055f,
@@ -88,7 +97,7 @@ private val TextSizeChoices = listOf(
  *
  *  - Crop (drag a rectangle, apply)
  *  - Resize (same width/pad-square behavior as the batch resize)
- *  - Draw (color pen) and Pixelate strokes
+ *  - Draw (color pen), translucent highlighter and Pixelate strokes
  *  - Text labels with size and color
  *  - Layers: stack several photos at the same position and paint a free-shape
  *    cutout on the top layer so the photo underneath shows through
@@ -154,6 +163,7 @@ fun ImageEditScreen(onBack: () -> Unit) {
     var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var tool by remember { mutableStateOf(EditTool.PEN) }
     var penColor by remember { mutableIntStateOf(AndroidColor.RED) }
+    var highlighterColor by remember { mutableIntStateOf(HighlighterColors.first()) }
     var penRadius by remember { mutableFloatStateOf(0.012f) }
     var activeLayer by remember { mutableIntStateOf(-1) }
     var activeStroke by remember { mutableStateOf<List<EditStrokePoint>>(emptyList()) }
@@ -255,9 +265,14 @@ fun ImageEditScreen(onBack: () -> Unit) {
             pushUndo(current)
             val mark = EditMark(
                 points = points,
-                radius = penRadius,
-                color = if (tool == EditTool.PIXELATE) AndroidColor.WHITE else penColor,
-                pixelate = tool == EditTool.PIXELATE
+                radius = if (tool == EditTool.HIGHLIGHT) penRadius * 2f else penRadius,
+                color = when (tool) {
+                    EditTool.PIXELATE -> AndroidColor.WHITE
+                    EditTool.HIGHLIGHT -> highlighterColor
+                    else -> penColor
+                },
+                pixelate = tool == EditTool.PIXELATE,
+                highlight = tool == EditTool.HIGHLIGHT
             )
             doc = current.copy(marks = current.marks + mark)
         }
@@ -392,7 +407,7 @@ fun ImageEditScreen(onBack: () -> Unit) {
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(tool, doc, activeLayer, penColor, penRadius) {
+                            .pointerInput(tool, doc, activeLayer, penColor, highlighterColor, penRadius) {
                                 when (tool) {
                                     EditTool.CROP -> detectDragGestures(
                                         onDragStart = { offset ->
@@ -476,6 +491,7 @@ fun ImageEditScreen(onBack: () -> Unit) {
                             if (activeStroke.size == 1) {
                                 drawCircle(
                                     color = if (tool == EditTool.CUTOUT) Color.White
+                                    else if (tool == EditTool.HIGHLIGHT) Color(highlighterColor).copy(alpha = 0.4f)
                                     else Color(penColor),
                                     radius = widthPx / 2f,
                                     center = px(activeStroke[0])
@@ -489,6 +505,7 @@ fun ImageEditScreen(onBack: () -> Unit) {
                                 drawPath(
                                     path = path,
                                     color = if (tool == EditTool.CUTOUT) Color.White
+                                    else if (tool == EditTool.HIGHLIGHT) Color(highlighterColor).copy(alpha = 0.4f)
                                     else if (tool == EditTool.PIXELATE) Color(0xCC00E5FF)
                                     else Color(penColor),
                                     style = Stroke(
@@ -517,6 +534,7 @@ fun ImageEditScreen(onBack: () -> Unit) {
                         tool == EditTool.CUTOUT ->
                             "Paint the area where the photo underneath should show"
                         tool == EditTool.PIXELATE -> "Paint to pixelate"
+                        tool == EditTool.HIGHLIGHT -> "Paint to highlight"
                         tool == EditTool.TEXT -> "Use the Text tool to add a label"
                         else -> "Paint with the pen"
                     }
@@ -540,11 +558,13 @@ fun ImageEditScreen(onBack: () -> Unit) {
                     doc = current,
                     tool = tool,
                     penColor = penColor,
+                    highlighterColor = highlighterColor,
                     penRadius = penRadius,
                     activeLayer = activeLayer,
                     cropReady = cropStart != null && cropEnd != null,
                     onTool = { tool = it },
                     onColor = { penColor = it },
+                    onHighlighterColor = { highlighterColor = it },
                     onRadius = { penRadius = it },
                     onActiveLayer = { activeLayer = it },
                     onAddLayer = { showLayerPicker = true },
@@ -810,11 +830,13 @@ private fun EditorControls(
     doc: ImageEditDoc,
     tool: EditTool,
     penColor: Int,
+    highlighterColor: Int,
     penRadius: Float,
     activeLayer: Int,
     cropReady: Boolean,
     onTool: (EditTool) -> Unit,
     onColor: (Int) -> Unit,
+    onHighlighterColor: (Int) -> Unit,
     onRadius: (Float) -> Unit,
     onActiveLayer: (Int) -> Unit,
     onAddLayer: () -> Unit,
@@ -910,25 +932,30 @@ private fun EditorControls(
 
             // Tool options
             when {
-                tool == EditTool.PEN || tool == EditTool.PIXELATE || tool == EditTool.CUTOUT -> {
+                tool == EditTool.PEN || tool == EditTool.HIGHLIGHT ||
+                    tool == EditTool.PIXELATE || tool == EditTool.CUTOUT -> {
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (tool == EditTool.PEN) {
+                        if (tool == EditTool.PEN || tool == EditTool.HIGHLIGHT) {
+                            val colors = if (tool == EditTool.PEN) PenColors else HighlighterColors
+                            val selectedColor = if (tool == EditTool.PEN) penColor else highlighterColor
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                PenColors.forEach { c ->
+                                colors.forEach { c ->
                                     Box(
                                         modifier = Modifier
                                             .size(26.dp)
                                             .clip(CircleShape)
                                             .background(Color(c))
                                             .border(
-                                                width = if (penColor == c) 3.dp else 1.dp,
-                                                color = if (penColor == c)
+                                                width = if (selectedColor == c) 3.dp else 1.dp,
+                                                color = if (selectedColor == c)
                                                     MaterialTheme.colorScheme.primary
                                                 else Color.Gray,
                                                 shape = CircleShape
                                             )
-                                            .clickable { onColor(c) }
+                                            .clickable {
+                                                if (tool == EditTool.PEN) onColor(c) else onHighlighterColor(c)
+                                            }
                                     )
                                 }
                             }

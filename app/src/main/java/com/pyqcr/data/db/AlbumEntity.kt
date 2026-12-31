@@ -12,7 +12,8 @@ data class AlbumEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val coverUri: String? = null
+    val coverUri: String? = null,
+    val customOrder: Int = 0
 )
 
 @Entity(

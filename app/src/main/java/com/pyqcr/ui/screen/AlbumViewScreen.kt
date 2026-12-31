@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
@@ -37,7 +39,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +72,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private enum class AlbumListSortMode {
     CREATED_DESC,
@@ -76,7 +82,8 @@ private enum class AlbumListSortMode {
     ITEM_COUNT_DESC,
     ITEM_COUNT_ASC,
     LAST_MODIFIED_DESC,
-    LAST_MODIFIED_ASC
+    LAST_MODIFIED_ASC,
+    CUSTOM
 }
 
 /**
@@ -168,6 +175,11 @@ fun AlbumViewScreen(
             AlbumListSortMode.ITEM_COUNT_ASC -> albums.sortedBy { itemCount(it.id) }
             AlbumListSortMode.LAST_MODIFIED_DESC -> albums.sortedByDescending { lastModified(it.id) }
             AlbumListSortMode.LAST_MODIFIED_ASC -> albums.sortedBy { lastModified(it.id) }
+            AlbumListSortMode.CUSTOM -> albums.sortedWith(
+                compareBy<AlbumEntity> { it.customOrder }
+                    .thenBy { it.createdAt }
+                    .thenBy { it.name.lowercase() }
+            )
         }
     }
 
@@ -407,6 +419,8 @@ fun AlbumViewScreen(
     var renameAlbumName by remember { mutableStateOf("") }
     var cardMenuAlbumId by remember { mutableLongStateOf(-1L) }
     var coverPickerAlbumId by remember { mutableLongStateOf(-1L) }
+    var draggingAlbumId by remember { mutableStateOf<Long?>(null) }
+    var dragAmount by remember { mutableStateOf(Offset.Zero) }
     val openRenameDialog: (AlbumEntity) -> Unit = { album ->
         renameTargetId = album.id
         renameAlbumName = album.name
@@ -648,7 +662,8 @@ fun AlbumViewScreen(
                                     "Item count ↓" to AlbumListSortMode.ITEM_COUNT_DESC,
                                     "Item count ↑" to AlbumListSortMode.ITEM_COUNT_ASC,
                                     "Last modified ↓" to AlbumListSortMode.LAST_MODIFIED_DESC,
-                                    "Last modified ↑" to AlbumListSortMode.LAST_MODIFIED_ASC
+                                    "Last modified ↑" to AlbumListSortMode.LAST_MODIFIED_ASC,
+                                    "Custom order (drag)" to AlbumListSortMode.CUSTOM
                                 ).forEach { (label, mode) ->
                                     DropdownMenuItem(
                                         text = { Text(label) },
@@ -770,6 +785,7 @@ fun AlbumViewScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(sortedAlbums, key = { it.id }) { album ->
+                            val albumIndex = sortedAlbums.indexOfFirst { it.id == album.id }
                             val albumItems = itemsByAlbum[album.id].orEmpty()
                             val previewUri = album.coverUri
                                 ?.takeIf { cover ->
@@ -853,6 +869,62 @@ fun AlbumViewScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Color.White.copy(alpha = 0.85f)
                                         )
+                                    }
+                                    if (albumListSortMode == AlbumListSortMode.CUSTOM) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.35f))
+                                                .pointerInput(album.id, sortedAlbums.size) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDragStart = {
+                                                            draggingAlbumId = album.id
+                                                            dragAmount = Offset.Zero
+                                                        },
+                                                        onDragCancel = {
+                                                            draggingAlbumId = null
+                                                            dragAmount = Offset.Zero
+                                                        },
+                                                        onDragEnd = {
+                                                            val vertical = dragAmount.y
+                                                            val horizontal = dragAmount.x
+                                                            val target = when {
+                                                                abs(vertical) >= 120f -> albumIndex + if (vertical > 0f) 2 else -2
+                                                                abs(horizontal) >= 100f -> albumIndex + if (horizontal > 0f) 1 else -1
+                                                                else -> albumIndex
+                                                            }.coerceIn(0, sortedAlbums.lastIndex)
+                                                            if (target != albumIndex) {
+                                                                val reordered = sortedAlbums.toMutableList()
+                                                                val moved = reordered.removeAt(albumIndex)
+                                                                reordered.add(target, moved)
+                                                                scope.launch {
+                                                                    reordered.forEachIndexed { index, item ->
+                                                                        dao.setAlbumCustomOrder(item.id, index)
+                                                                    }
+                                                                }
+                                                            }
+                                                            draggingAlbumId = null
+                                                            dragAmount = Offset.Zero
+                                                        },
+                                                        onDrag = { change, amount ->
+                                                            change.consume()
+                                                            dragAmount += amount
+                                                        }
+                                                    )
+                                                }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DragHandle,
+                                                contentDescription = "Drag to reorder album",
+                                                tint = Color.White,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(6.dp)
+                                            )
+                                        }
                                     }
                                     Box(
                                         modifier = Modifier

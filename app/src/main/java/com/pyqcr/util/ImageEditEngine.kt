@@ -41,7 +41,8 @@ data class EditMark(
     val points: List<EditStrokePoint>,
     val radius: Float,
     val color: Int = Color.RED,
-    val pixelate: Boolean = false
+    val pixelate: Boolean = false,
+    val highlight: Boolean = false
 )
 
 /** A text label anchored at a normalized position ([y] is the text baseline). */
@@ -208,6 +209,7 @@ object ImageEditEngine {
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
                     color = mark.color
+                    if (mark.highlight) alpha = 102
                 }
                 drawStroke(canvas, mark, w, h, paint)
             }

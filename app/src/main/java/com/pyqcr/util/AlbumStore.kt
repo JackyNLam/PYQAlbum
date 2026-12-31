@@ -10,7 +10,9 @@ object AlbumStore {
         val name = rawName.trim()
         if (name.isEmpty()) return null
         dao.getAlbumByName(name)?.let { return it }
-        val id = dao.insertAlbum(AlbumEntity(name = name))
+        val id = dao.insertAlbum(
+            AlbumEntity(name = name, customOrder = dao.nextAlbumCustomOrder())
+        )
         if (id != -1L) return dao.getAlbumById(id)
         return dao.getAlbumByName(name)
     }

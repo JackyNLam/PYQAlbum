@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -235,6 +236,10 @@ fun VaultScreen(onBack: () -> Unit) {
     // Move-out folder chooser — the user picks where the unlocked files land.
     var showMoveOutDialog by remember { mutableStateOf(false) }
     var moveOutTargets by remember { mutableStateOf<List<VaultEntry>>(emptyList()) }
+
+    // Move between folders inside the vault.
+    var showMoveFolderDialog by remember { mutableStateOf(false) }
+    var moveFolderTargets by remember { mutableStateOf<List<VaultEntry>>(emptyList()) }
 
     val scope = rememberCoroutineScope()
 
@@ -563,6 +568,16 @@ fun VaultScreen(onBack: () -> Unit) {
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        }
+    }
+
+    /** Reorganize entries into another folder inside the vault. */
+    val startMoveFolder: (List<VaultEntry>) -> Unit = { targets ->
+        if (targets.isEmpty()) {
+            Toast.makeText(context, "Nothing selected", Toast.LENGTH_SHORT).show()
+        } else {
+            moveFolderTargets = targets
+            showMoveFolderDialog = true
         }
     }
 
@@ -905,6 +920,7 @@ fun VaultScreen(onBack: () -> Unit) {
                                 },
                                 onEncrypt = { runVaultBatch(VaultAction.ENCRYPT) },
                                 onDecrypt = { runVaultBatch(VaultAction.DECRYPT) },
+                                onMoveFolder = { startMoveFolder(folderEntries.filter { it.id in vaultSelection }) },
                                 onMoveOut = { runVaultBatch(VaultAction.MOVE_OUT) },
                                 onDelete = { runVaultBatchDelete() }
                             )
@@ -1461,6 +1477,11 @@ fun VaultScreen(onBack: () -> Unit) {
                                     }) {
                                         Text("Decrypt", color = Color.White)
                                     }
+                                }
+                                TextButton(onClick = {
+                                    startMoveFolder(listOf(entry))
+                                }) {
+                                    Text("Move folder", color = Color.White)
                                 }
                                 TextButton(onClick = {
                                     requirePasswordOrRun(VaultAction.MOVE_OUT, entry)
@@ -2133,6 +2154,100 @@ fun VaultScreen(onBack: () -> Unit) {
         )
     }
 
+    // ===================== Move within vault destination chooser =====================
+    if (showMoveFolderDialog) {
+        val vaultFolders = remember(entries) {
+            entries.map { it.folder.ifBlank { "Uncategorised" } }.distinct().sorted()
+        }
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                showMoveFolderDialog = false
+                moveFolderTargets = emptyList()
+            },
+            title = {
+                Text(
+                    if (moveFolderTargets.size == 1) "Move to vault folder"
+                    else "Move ${moveFolderTargets.size} items to vault folder"
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    vaultFolders.forEach { folder ->
+                        TextButton(
+                            onClick = {
+                                val targets = moveFolderTargets
+                                showMoveFolderDialog = false
+                                moveFolderTargets = emptyList()
+                                scope.launch {
+                                    val moved = withContext(Dispatchers.IO) {
+                                        VaultStorage.moveEntriesToFolder(context, targets, folder)
+                                    }
+                                    refreshEntries()
+                                    vaultMultiSelect = false
+                                    vaultSelection = emptySet()
+                                    if (currentFolder == folder) currentFolder = null
+                                    Toast.makeText(
+                                        context,
+                                        "Moved $moved/${targets.size} item(s) to \"$folder\"",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(folder, modifier = Modifier.fillMaxWidth()) }
+                    }
+                    HorizontalDivider()
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("New folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            val folder = newFolderName.trim()
+                            if (folder.isEmpty()) return@TextButton
+                            val targets = moveFolderTargets
+                            showMoveFolderDialog = false
+                            moveFolderTargets = emptyList()
+                            scope.launch {
+                                val moved = withContext(Dispatchers.IO) {
+                                    VaultStorage.moveEntriesToFolder(context, targets, folder)
+                                }
+                                refreshEntries()
+                                vaultMultiSelect = false
+                                vaultSelection = emptySet()
+                                currentFolder = folder
+                                Toast.makeText(
+                                    context,
+                                    "Moved $moved/${targets.size} item(s) to \"$folder\"",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        enabled = newFolderName.trim().isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Create and move") }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showMoveFolderDialog = false
+                        moveFolderTargets = emptyList()
+                    }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
     // ===================== Move out destination chooser =====================
     if (showMoveOutDialog) {
         CopyMoveDestinationDialog(
@@ -2386,6 +2501,7 @@ private fun VaultBatchBar(
     onSelectAll: () -> Unit,
     onEncrypt: () -> Unit,
     onDecrypt: () -> Unit,
+    onMoveFolder: () -> Unit,
     onMoveOut: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -2455,6 +2571,17 @@ private fun VaultBatchBar(
                             )
                         },
                         text = { Text("Decrypt") }
+                    )
+                    DropdownMenuItem(
+                        onClick = { showMenu = false; onMoveFolder() },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.DriveFileMove,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = { Text("Move to vault folder") }
                     )
                     DropdownMenuItem(
                         onClick = { showMenu = false; onMoveOut() },
@@ -3310,6 +3437,24 @@ object VaultStorage {
         }
         setVaultEncryptionKey(context, newKey)
         return encryptedEntries.size
+    }
+
+    /** Move entries between folders inside the vault without touching media bytes. */
+    fun moveEntriesToFolder(
+        context: Context,
+        entries: List<VaultEntry>,
+        folder: String
+    ): Int {
+        val target = folder.trim()
+        if (target.isEmpty()) return 0
+        var moved = 0
+        entries.forEach { entry ->
+            updateMeta(context, entry.id) { meta ->
+                meta.copy(folder = target)
+            }
+            moved++
+        }
+        return moved
     }
 
     /** Rewrite one entry's meta file, applying [transform] to the stored meta. */

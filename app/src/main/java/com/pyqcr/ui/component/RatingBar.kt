@@ -32,6 +32,20 @@ fun RatingBar(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val clearStar = IconButton(
+            onClick = { onRatingChange?.invoke(0f) },
+            modifier = Modifier.size(starSize)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.StarBorder,
+                contentDescription = "No stars",
+                tint = if (rating <= 0f) starColor else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        clearStar
+
         for (i in 1..5) {
             val starValue = i.toFloat()
             val icon = when {
@@ -65,7 +79,7 @@ fun RatingBar(
         Spacer(Modifier.width(8.dp))
 
         Text(
-            text = String.format("%.1f", rating),
+            text = if (rating <= 0f) "No stars" else String.format("%.1f", rating),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface
         )

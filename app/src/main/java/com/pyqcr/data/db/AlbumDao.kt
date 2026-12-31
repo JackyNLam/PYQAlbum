@@ -11,6 +11,9 @@ interface AlbumDao {
     @Query("SELECT * FROM albums ORDER BY createdAt ASC")
     suspend fun getAllAlbumsOnce(): List<AlbumEntity>
 
+    @Query("SELECT COALESCE(MAX(customOrder), -1) + 1 FROM albums")
+    suspend fun nextAlbumCustomOrder(): Int
+
     @Query("SELECT * FROM albums WHERE id = :id LIMIT 1")
     suspend fun getAlbumById(id: Long): AlbumEntity?
 
@@ -25,6 +28,9 @@ interface AlbumDao {
 
     @Query("UPDATE albums SET coverUri = :uri WHERE id = :id")
     suspend fun setAlbumCover(id: Long, uri: String?)
+
+    @Query("UPDATE albums SET customOrder = :order WHERE id = :id")
+    suspend fun setAlbumCustomOrder(id: Long, order: Int)
 
     @Query("DELETE FROM albums WHERE id = :id")
     suspend fun deleteAlbumById(id: Long)
