@@ -299,7 +299,9 @@ fun SearchScreen(
                 if (anchorUri != null) {
                     val index = results.indexOfFirst { it.uri == anchorUri }
                     if (index >= 0) {
-                        resultListState.scrollToItem(index, pendingResultOffset)
+                        scope.launch {
+                            resultListState.scrollToItem(index, pendingResultOffset)
+                        }
                     }
                     pendingResultAnchor = null
                 }
