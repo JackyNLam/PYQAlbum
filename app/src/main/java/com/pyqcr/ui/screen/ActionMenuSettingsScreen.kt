@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -32,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.ActionMenuConfig
+import com.pyqcr.ui.component.ActionMenuIcons
 import com.pyqcr.ui.component.ActionMenuEntry
 import com.pyqcr.ui.component.ActionMenuLevel
 import com.pyqcr.ui.component.ActionMenuPrefs
@@ -74,7 +80,10 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
     var showAddTopLevel by remember { mutableStateOf(false) }
     var levelToRename by remember { mutableStateOf<ActionMenuLevel?>(null) }
     var levelToDelete by remember { mutableStateOf<ActionMenuLevel?>(null) }
+    var levelToPickIcon by remember { mutableStateOf<ActionMenuLevel?>(null) }
+    var showNewLevelIconPicker by remember { mutableStateOf(false) }
     var newLevelName by remember { mutableStateOf("") }
+    var newLevelIconName by remember { mutableStateOf<String?>(null) }
 
     fun update(next: ActionMenuConfig) {
         val normalized = normalizeActionMenuConfig(next)
@@ -132,8 +141,15 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
         val label = newLevelName.trim()
         if (label.isEmpty() || config.levels.any { it.label.equals(label, ignoreCase = true) }) return
         val id = "level_${System.currentTimeMillis()}"
-        update(config.copy(levels = config.levels + ActionMenuLevel(id, label)))
+        update(config.copy(levels = config.levels + ActionMenuLevel(id, label, iconName = newLevelIconName)))
         newLevelName = ""
+        newLevelIconName = null
+    }
+
+    fun setLevelIcon(level: ActionMenuLevel, iconName: String?) {
+        update(config.copy(levels = config.levels.map {
+            if (it.id == level.id) it.copy(iconName = iconName) else it
+        }))
     }
 
     fun renameLevel(level: ActionMenuLevel, label: String) {
@@ -215,6 +231,105 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
         )
     }
 
+    levelToPickIcon?.let { level ->
+        AlertDialog(
+            onDismissRequest = { levelToPickIcon = null },
+            title = { Text("Choose icon for \"${level.label}\"") },
+            text = {
+                Column {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(56.dp),
+                        modifier = Modifier.height(280.dp)
+                    ) {
+                        gridItems(ActionMenuIcons.candidates, key = { it.first }) { (name, icon) ->
+                            val selected = if (level.iconName == null) {
+                                level.icon() == icon
+                            } else {
+                                level.iconName == name
+                            }
+                            IconButton(
+                                onClick = {
+                                    setLevelIcon(level, name)
+                                    levelToPickIcon = null
+                                },
+                                colors = IconButtonDefaults.iconButtonColors(
+                                    containerColor = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
+                            ) {
+                                Icon(icon, contentDescription = name)
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            setLevelIcon(level, null)
+                            levelToPickIcon = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Use default icon")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { levelToPickIcon = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNewLevelIconPicker) {
+        AlertDialog(
+            onDismissRequest = { showNewLevelIconPicker = false },
+            title = { Text("Choose icon for new level") },
+            text = {
+                Column {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(56.dp),
+                        modifier = Modifier.height(280.dp)
+                    ) {
+                        gridItems(ActionMenuIcons.candidates, key = { it.first }) { (name, icon) ->
+                            IconButton(
+                                onClick = {
+                                    newLevelIconName = name
+                                    showNewLevelIconPicker = false
+                                },
+                                colors = IconButtonDefaults.iconButtonColors(
+                                    containerColor = if (newLevelIconName == name) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
+                            ) {
+                                Icon(icon, contentDescription = name)
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            newLevelIconName = null
+                            showNewLevelIconPicker = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Use default icon")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNewLevelIconPicker = false }) { Text("Close") }
+            }
+        )
+    }
+
     levelToDelete?.let { level ->
         AlertDialog(
             onDismissRequest = { levelToDelete = null },
@@ -269,6 +384,12 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
                         },
                         icon = level.icon(),
                         trailing = {
+                            IconButton(
+                                onClick = { levelToPickIcon = level },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Palette, contentDescription = "Choose level icon", modifier = Modifier.size(18.dp))
+                            }
                             if (!isTop) {
                                 IconButton(
                                     onClick = { levelToRename = level },
@@ -349,6 +470,16 @@ fun ActionMenuSettingsScreen(onBack: () -> Unit) {
                             singleLine = true,
                             label = { Text("New level name") }
                         )
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { showNewLevelIconPicker = true }
+                        ) {
+                            Icon(
+                                newLevelIconName?.let { ActionMenuIcons.iconFor(it) }
+                                    ?: Icons.Default.Palette,
+                                contentDescription = "Choose icon for new level"
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         IconButton(
                             onClick = { addLevel() },

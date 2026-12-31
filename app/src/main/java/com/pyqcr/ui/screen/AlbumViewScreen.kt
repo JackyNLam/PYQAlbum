@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -43,11 +45,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.room.withTransaction
 import com.pyqcr.PyqCrApp
 import com.pyqcr.data.db.AlbumEntity
 import com.pyqcr.data.model.ImageItem
@@ -71,7 +78,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 private enum class AlbumListSortMode {
     CREATED_DESC,
@@ -159,6 +165,11 @@ fun AlbumViewScreen(
         albumListPrefs.edit().putString("album_list_sort_mode", albumListSortMode.name).apply()
     }
     val albumItemsByAlbum = remember(allItems) { allItems.groupBy { it.albumId } }
+    var draggingAlbumId by remember { mutableStateOf<Long?>(null) }
+    var dragAmount by remember { mutableStateOf(Offset.Zero) }
+    var dragStartPointerRoot by remember { mutableStateOf<Offset?>(null) }
+    var albumGridOriginRoot by remember { mutableStateOf(Offset.Zero) }
+    val dragHandleOriginRoot = remember { mutableStateMapOf<Long, Offset>() }
     val sortedAlbums = remember(albums, albumItemsByAlbum, libraryByUri, albumListSortMode) {
         val itemCount = { albumId: Long -> albumItemsByAlbum[albumId]?.size ?: 0 }
         val lastModified = { albumId: Long ->
@@ -179,6 +190,39 @@ fun AlbumViewScreen(
                     .thenBy { it.createdAt }
                     .thenBy { it.name.lowercase() }
             )
+        }
+    }
+
+    // Local display order. While a card is being dragged this list is updated
+    // immediately so the remaining cards make room before Room is notified.
+    var displayAlbums by remember { mutableStateOf<List<AlbumEntity>>(emptyList()) }
+    var pendingCustomOrderIds by remember { mutableStateOf<List<Long>?>(null) }
+    val effectiveSortedAlbums = remember(sortedAlbums, pendingCustomOrderIds) {
+        val pending = pendingCustomOrderIds
+        if (albumListSortMode == AlbumListSortMode.CUSTOM && pending != null) {
+            val byId = sortedAlbums.associateBy { it.id }
+            pending.mapNotNull { byId[it] }
+        } else {
+            sortedAlbums
+        }
+    }
+    LaunchedEffect(albums, effectiveSortedAlbums) {
+        val sourceIds = albums.map { it.id }.toSet()
+        val displayedIds = displayAlbums.map { it.id }.toSet()
+        if (displayAlbums.isEmpty() || sourceIds != displayedIds ||
+            (pendingCustomOrderIds == null && draggingAlbumId == null)
+        ) {
+            displayAlbums = effectiveSortedAlbums
+        }
+    }
+    LaunchedEffect(albumListSortMode, sortedAlbums, pendingCustomOrderIds) {
+        if (albumListSortMode != AlbumListSortMode.CUSTOM) {
+            pendingCustomOrderIds = null
+            displayAlbums = sortedAlbums
+        } else if (pendingCustomOrderIds != null &&
+            sortedAlbums.map { it.id } == pendingCustomOrderIds
+        ) {
+            pendingCustomOrderIds = null
         }
     }
 
@@ -418,8 +462,6 @@ fun AlbumViewScreen(
     var renameAlbumName by remember { mutableStateOf("") }
     var cardMenuAlbumId by remember { mutableLongStateOf(-1L) }
     var coverPickerAlbumId by remember { mutableLongStateOf(-1L) }
-    var draggingAlbumId by remember { mutableStateOf<Long?>(null) }
-    var dragAmount by remember { mutableStateOf(Offset.Zero) }
     val openRenameDialog: (AlbumEntity) -> Unit = { album ->
         renameTargetId = album.id
         renameAlbumName = album.name
@@ -781,10 +823,22 @@ fun AlbumViewScreen(
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { coordinates ->
+                                albumGridOriginRoot = coordinates.positionInRoot()
+                            }
                     ) {
-                        items(sortedAlbums, key = { it.id }) { album ->
-                            val albumIndex = sortedAlbums.indexOfFirst { it.id == album.id }
+                        items(displayAlbums, key = { it.id }) { album ->
+                            val isDragging = draggingAlbumId == album.id
+                            val dragScale by animateFloatAsState(
+                                targetValue = if (isDragging) 1.04f else 1f,
+                                label = "album drag scale"
+                            )
+                            val dragElevation by animateDpAsState(
+                                targetValue = if (isDragging) 12.dp else 0.dp,
+                                label = "album drag elevation"
+                            )
                             val albumItems = itemsByAlbum[album.id].orEmpty()
                             val previewUri = album.coverUri
                                 ?.takeIf { cover ->
@@ -802,7 +856,15 @@ fun AlbumViewScreen(
                                     restoreDone = false
                                     openedAlbumId = album.id
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .graphicsLayer {
+                                        scaleX = dragScale
+                                        scaleY = dragScale
+                                        shadowElevation = dragElevation.toPx()
+                                    },
                                 shape = RoundedCornerShape(18.dp)
                             ) {
                                 Box(modifier = Modifier.fillMaxWidth().height(140.dp)) {
@@ -877,40 +939,86 @@ fun AlbumViewScreen(
                                                 .size(32.dp)
                                                 .clip(CircleShape)
                                                 .background(Color.Black.copy(alpha = 0.35f))
-                                                .pointerInput(album.id, sortedAlbums.size) {
+                                                .onGloballyPositioned { coordinates ->
+                                                    dragHandleOriginRoot[album.id] = coordinates.positionInRoot()
+                                                }
+                                                .pointerInput(album.id, displayAlbums.size) {
                                                     detectDragGesturesAfterLongPress(
-                                                        onDragStart = {
+                                                        onDragStart = { startOffset ->
                                                             draggingAlbumId = album.id
                                                             dragAmount = Offset.Zero
+                                                            dragStartPointerRoot =
+                                                                dragHandleOriginRoot[album.id]?.plus(startOffset)
                                                         },
                                                         onDragCancel = {
                                                             draggingAlbumId = null
                                                             dragAmount = Offset.Zero
+                                                            dragStartPointerRoot = null
+                                                            pendingCustomOrderIds = null
+                                                            displayAlbums = sortedAlbums
                                                         },
                                                         onDragEnd = {
-                                                            val vertical = dragAmount.y
-                                                            val horizontal = dragAmount.x
-                                                            val target = when {
-                                                                abs(vertical) >= 120f -> albumIndex + if (vertical > 0f) 2 else -2
-                                                                abs(horizontal) >= 100f -> albumIndex + if (horizontal > 0f) 1 else -1
-                                                                else -> albumIndex
-                                                            }.coerceIn(0, sortedAlbums.lastIndex)
-                                                            if (target != albumIndex) {
-                                                                val reordered = sortedAlbums.toMutableList()
-                                                                val moved = reordered.removeAt(albumIndex)
-                                                                reordered.add(target, moved)
-                                                                scope.launch {
-                                                                    reordered.forEachIndexed { index, item ->
-                                                                        dao.setAlbumCustomOrder(item.id, index)
+                                                            val orderedIds = displayAlbums.map { it.id }
+                                                            scope.launch {
+                                                                withContext(Dispatchers.IO) {
+                                                                    app.database.withTransaction {
+                                                                        orderedIds.forEachIndexed { index, id ->
+                                                                            dao.updateAlbumCustomOrder(id, index)
+                                                                        }
                                                                     }
                                                                 }
                                                             }
+                                                            pendingCustomOrderIds = orderedIds
                                                             draggingAlbumId = null
                                                             dragAmount = Offset.Zero
+                                                            dragStartPointerRoot = null
                                                         },
-                                                        onDrag = { change, amount ->
+                                                        onDrag = { change, dragDelta ->
                                                             change.consume()
-                                                            dragAmount += amount
+                                                            val totalDrag = dragAmount + dragDelta
+                                                            dragAmount = totalDrag
+                                                            val startRoot = dragStartPointerRoot ?: return@detectDragGesturesAfterLongPress
+                                                            val pointerInGrid = startRoot + totalDrag - albumGridOriginRoot
+                                                            val visibleItems = albumListGridState.layoutInfo.visibleItemsInfo
+                                                            if (visibleItems.isEmpty()) return@detectDragGesturesAfterLongPress
+
+                                                            val pointerTarget = visibleItems.firstOrNull { item ->
+                                                                val left = item.offset.x
+                                                                val top = item.offset.y
+                                                                pointerInGrid.x >= left &&
+                                                                    pointerInGrid.x < left + item.size.width &&
+                                                                    pointerInGrid.y >= top &&
+                                                                    pointerInGrid.y < top + item.size.height
+                                                            }
+                                                            val targetIndex = pointerTarget?.index ?: run {
+                                                                val firstVisible = visibleItems.minByOrNull { it.offset.y }
+                                                                val lastVisible = visibleItems.maxByOrNull { it.offset.y }
+                                                                when {
+                                                                    firstVisible != null && pointerInGrid.y < firstVisible.offset.y -> 0
+                                                                    lastVisible != null &&
+                                                                        pointerInGrid.y > lastVisible.offset.y + lastVisible.size.height ->
+                                                                        displayAlbums.lastIndex
+                                                                    else -> {
+                                                                        val nearest = visibleItems.minByOrNull { item ->
+                                                                            val centerX = item.offset.x + item.size.width / 2f
+                                                                            val centerY = item.offset.y + item.size.height / 2f
+                                                                            val dx = pointerInGrid.x - centerX
+                                                                            val dy = pointerInGrid.y - centerY
+                                                                            dx * dx + dy * dy
+                                                                        }
+                                                                        nearest?.index ?: 0
+                                                                    }
+                                                                }
+                                                            }.coerceIn(0, displayAlbums.lastIndex.coerceAtLeast(0))
+
+                                                            val currentIndex = displayAlbums.indexOfFirst { it.id == album.id }
+                                                            if (currentIndex >= 0 && targetIndex != currentIndex) {
+                                                                val reordered = displayAlbums.toMutableList()
+                                                                val moved = reordered.removeAt(currentIndex)
+                                                                reordered.add(targetIndex, moved)
+                                                                displayAlbums = reordered
+                                                                pendingCustomOrderIds = reordered.map { it.id }
+                                                            }
                                                         }
                                                     )
                                                 }

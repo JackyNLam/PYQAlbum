@@ -228,7 +228,8 @@ private fun WaterfallTile(image: ImageItem) {
             contentDescription = image.displayName,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(ratio),
+                .aspectRatio(ratio)
+                .recordMediaThumbnail(image.uri),
             contentScale = ContentScale.Fit,
             loading = { VideoTilePlaceholder() },
             error = { VideoTilePlaceholder() }
@@ -243,7 +244,8 @@ private fun WaterfallTile(image: ImageItem) {
             contentDescription = image.displayName,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(ratio),
+                .aspectRatio(ratio)
+                .recordMediaThumbnail(image.uri),
             contentScale = ContentScale.Fit
         )
     }

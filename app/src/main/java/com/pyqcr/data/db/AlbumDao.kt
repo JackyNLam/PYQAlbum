@@ -30,7 +30,7 @@ interface AlbumDao {
     suspend fun setAlbumCover(id: Long, uri: String?)
 
     @Query("UPDATE albums SET customOrder = :order WHERE id = :id")
-    suspend fun setAlbumCustomOrder(id: Long, order: Int)
+    suspend fun updateAlbumCustomOrder(id: Long, order: Int)
 
     @Query("DELETE FROM albums WHERE id = :id")
     suspend fun deleteAlbumById(id: Long)

@@ -211,6 +211,9 @@ fun VaultScreen(onBack: () -> Unit) {
     // One outcome at a time; re-armed when the viewer moves to a neighbour.
     var swipeLocked by remember(viewingId) { mutableStateOf(false) }
     var viewerEnterFade by remember(viewingId) { mutableFloatStateOf(1f) }
+    // Zoom transition for the vault viewer: the picture grows into place when
+    // it opens and shrinks away again when it closes.
+    var viewerZoom by remember(viewingId) { mutableFloatStateOf(1f) }
 
     // Vault-wide password gate: the vault itself is locked (not just encrypted
     // entries), and the password can be changed from the top bar.
@@ -338,12 +341,21 @@ fun VaultScreen(onBack: () -> Unit) {
 
     /** Close the full-screen viewer and reset its transform. */
     fun closeViewer() {
-        viewingEntry = null
-        viewPath = null
-        viewError = null
-        showVaultActions = false
-        viewerScale = 1f
-        viewerOffset = Offset.Zero
+        // Shrink the picture away first, then dismiss — the close reads as one
+        // continuous motion instead of a hard cut.
+        scope.launch {
+            animate(
+                initialValue = viewerZoom,
+                targetValue = 0f,
+                animationSpec = tween(180)
+            ) { fraction, _ -> viewerZoom = fraction }
+            viewingEntry = null
+            viewPath = null
+            viewError = null
+            showVaultActions = false
+            viewerScale = 1f
+            viewerOffset = Offset.Zero
+        }
     }
 
     /**
@@ -400,6 +412,12 @@ fun VaultScreen(onBack: () -> Unit) {
             viewerScale = 1f
             viewerOffset = Offset.Zero
             scope.launch {
+                // Grow into place — the same zoom feel as the album viewer.
+                animate(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = tween(240)
+                ) { fraction, _ -> viewerZoom = fraction }
                 viewPath = withContext(Dispatchers.IO) {
                     resolveViewPath(entry, password)
                 }
@@ -558,12 +576,13 @@ fun VaultScreen(onBack: () -> Unit) {
                 vaultSelection = emptySet()
                 val where = destRelPath?.trim('/')?.takeIf { it.isNotBlank() }
                     ?: "its original folder"
+                val from = originalPathSummary(targets)
                 Toast.makeText(
                     context,
                     if (ok == targets.size) {
-                        "Moved $ok file(s) to $where"
+                        "Moved $ok file(s) to $where (from $from)"
                     } else {
-                        "Moved $ok of ${targets.size} file(s) to $where"
+                        "Moved $ok of ${targets.size} file(s) to $where (from $from)"
                     },
                     Toast.LENGTH_SHORT
                 ).show()
@@ -1358,7 +1377,15 @@ fun VaultScreen(onBack: () -> Unit) {
                                     contentDescription = entry.displayName,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer { alpha = viewerEnterFade },
+                                        .graphicsLayer {
+                                            alpha = viewerEnterFade
+                                            // Zoom transition: the picture grows
+                                            // into place on open and shrinks
+                                            // away again on close.
+                                            val z = 0.86f + 0.14f * viewerZoom
+                                            scaleX = z
+                                            scaleY = z
+                                        },
                                     contentScale = ContentScale.Fit
                                 )
                                 if (!showMotionVideo && motionVideoPath != null) {
@@ -1503,6 +1530,15 @@ fun VaultScreen(onBack: () -> Unit) {
                                     Text("Hide", color = Color.White.copy(alpha = 0.7f))
                                 }
                             }
+                            Text(
+                                text = "Original path: ${entry.originalPathForDisplay()}",
+                                color = Color.White.copy(alpha = 0.8f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
@@ -2250,6 +2286,10 @@ fun VaultScreen(onBack: () -> Unit) {
 
     // ===================== Move out destination chooser =====================
     if (showMoveOutDialog) {
+        // The API card has a two-line, ellipsised title. Put the path on the
+        // second line so even very long source paths remain readable without
+        // widening the chooser.
+        val originalPathText = originalPathSummary(moveOutTargets)
         CopyMoveDestinationDialog(
             isCopy = false,
             title = if (moveOutTargets.size == 1) {
@@ -2257,7 +2297,7 @@ fun VaultScreen(onBack: () -> Unit) {
             } else {
                 "Move ${moveOutTargets.size} items out to folder"
             },
-            extraCardLabel = "Original folder",
+            extraCardLabel = "Original folder\n$originalPathText",
             onPickExtra = {
                 val targets = moveOutTargets
                 showMoveOutDialog = false
@@ -2639,22 +2679,47 @@ data class VaultEntry(
     val displayName: String,
     val folder: String,
     val relPath: String,
+    val originalPath: String? = null,
     val encrypted: Boolean,
     val hidden: Boolean,
     val dateAdded: Long,
     val isVideo: Boolean = false
 )
 
+/** Display path saved at import time, with legacy metadata fallbacks. */
+fun VaultEntry.originalPathForDisplay(): String {
+    originalPath?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val relative = relPath.trim().trim('/')
+    if (relative.isNotEmpty()) {
+        return if (displayName.isBlank()) relative else "$relative/$displayName"
+    }
+    val galleryFolder = folder.trim().trim('/')
+    if (galleryFolder.isNotEmpty()) {
+        return if (displayName.isBlank()) galleryFolder else "$galleryFolder/$displayName"
+    }
+    return displayName.ifBlank { "Original location unavailable" }
+}
+
+/** First original path plus the number of other targets, for batch messages. */
+fun originalPathSummary(entries: List<VaultEntry>): String {
+    if (entries.isEmpty()) return "Original location unavailable"
+    val first = entries.first().originalPathForDisplay()
+    return if (entries.size == 1) first else "$first (${entries.size - 1} more)"
+}
+
 /**
  * Per-entry metadata persisted as <id>.meta next to the data file.
  * [folder] is the source gallery folder name (BUCKET_DISPLAY_NAME) shown in
  * the vault's folder list; [relPath] is the source MediaStore RELATIVE_PATH
  * used to restore the entry to its original folder on move-out.
+ * [originalPath] is the complete source path captured at import time for
+ * display. It is nullable so metadata written by older builds remains valid.
  */
 data class VaultMeta(
     val name: String = "",
     val folder: String = "",
     val relPath: String = "",
+    val originalPath: String? = null,
     val encrypted: Boolean = false,
     val hidden: Boolean = false,
     val dateAdded: Long = 0L,
@@ -2973,6 +3038,10 @@ object VaultStorage {
                 displayName = meta.name,
                 folder = meta.folder,
                 relPath = meta.relPath,
+                // Gson bypasses Kotlin defaults for missing fields, so an old
+                // metadata file can deserialize this as null. Normalise it
+                // here rather than exposing the missing value to the UI.
+                originalPath = meta.originalPath?.trim()?.takeIf { it.isNotEmpty() },
                 encrypted = meta.encrypted,
                 hidden = meta.hidden,
                 dateAdded = meta.dateAdded,
@@ -3016,7 +3085,7 @@ object VaultStorage {
                 ?.use { it.readBytes() } ?: return false
             if (bytes.isEmpty()) return false
 
-            val (folder, relPath) = sourceLocation(context, uri)
+            val (folder, relPath, originalPath) = sourceLocation(context, uri, displayName)
             val id = "v" + System.currentTimeMillis() + "_" + (Math.random() * 100000).toInt()
             val dataFile = File(vaultDir(context), id).apply { writeBytes(bytes) }
             // Verify the exact byte count before the caller trashes the
@@ -3029,6 +3098,7 @@ object VaultStorage {
                 name = displayName,
                 folder = folder,
                 relPath = relPath,
+                originalPath = originalPath,
                 encrypted = false,
                 hidden = false,
                 dateAdded = System.currentTimeMillis(),
@@ -3047,36 +3117,65 @@ object VaultStorage {
      * came from (used to restore the original folder on move-out). Falls back
      * to the old DATA-path form on devices/rows without RELATIVE_PATH.
      */
-    private fun sourceLocation(context: Context, uri: String): Pair<String, String> {
+    private fun sourceLocation(
+        context: Context,
+        uri: String,
+        displayName: String
+    ): Triple<String, String, String> {
         return try {
             var bucket: String? = null
             var relPath: String? = null
             var data: String? = null
             val projection = arrayOf(
                 MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-                MediaStore.Images.Media.RELATIVE_PATH,
-                MediaStore.Images.Media.DATA
+                MediaStore.Images.Media.RELATIVE_PATH
             )
             context.contentResolver.query(Uri.parse(uri), projection, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val bIdx = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                     val rIdx = c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-                    val dIdx = c.getColumnIndex(MediaStore.Images.Media.DATA)
                     if (bIdx >= 0) bucket = c.getString(bIdx)
                     if (rIdx >= 0) relPath = c.getString(rIdx)
-                    if (dIdx >= 0) data = c.getString(dIdx)
                 }
             }
-            val folder = bucket ?: ""
-            val rel = relPath?.takeIf { !it.isNullOrBlank() }
+            // DATA is deprecated, and querying it together with modern columns
+            // can fail on some Android versions. Query it separately so a
+            // rejection does not discard the RELATIVE_PATH fallback.
+            try {
+                context.contentResolver.query(
+                    Uri.parse(uri),
+                    arrayOf(MediaStore.Images.Media.DATA),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val dIdx = c.getColumnIndex(MediaStore.Images.Media.DATA)
+                        if (dIdx >= 0) data = c.getString(dIdx)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            val folder = bucket?.trim().orEmpty()
+            val rel = relPath?.takeIf { it.isNotBlank() }
                 ?: data?.let { d ->
                     val norm = d.removePrefix("/storage/emulated/0/")
                     val dirPart = norm.substringBeforeLast('/')
                     if (dirPart != norm && dirPart.isNotBlank()) dirPart + "/" else null
                 }
-            Pair(folder, rel ?: "")
+            val fullPath = data?.trim()?.takeIf { it.isNotEmpty() }
+                ?: rel?.trim('/')?.takeIf { it.isNotEmpty() }?.let { relative ->
+                    if (relative.startsWith("/")) {
+                        "$relative/$displayName"
+                    } else {
+                        "/storage/emulated/0/$relative/$displayName"
+                    }
+                }
+                ?: folder.takeIf { it.isNotEmpty() }?.let { "$it/$displayName" }
+                ?: ""
+            Triple(folder, rel ?: "", fullPath)
         } catch (e: Exception) {
-            Pair("", "")
+            Triple("", "", "")
         }
     }
 

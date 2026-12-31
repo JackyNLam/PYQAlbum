@@ -88,6 +88,7 @@ import com.pyqcr.data.repository.AlbumRepository
 import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
 import com.pyqcr.ui.component.BatchMultiSelectBar
+import com.pyqcr.ui.component.recordMediaThumbnail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -815,7 +816,7 @@ private fun SearchResultRow(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        Box {
+        Box(modifier = Modifier.recordMediaThumbnail(item.uri)) {
             AsyncImage(
                 model = Uri.parse(item.uri),
                 contentDescription = item.displayName,

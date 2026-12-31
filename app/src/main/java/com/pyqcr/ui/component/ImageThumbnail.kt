@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +44,11 @@ fun ImageThumbnail(
         modifier = modifier
             .aspectRatio(1f)          // Force square
             .background(backgroundColor)
+            // Remember where this thumbnail sits so the full screen viewer can
+            // zoom out of the picture straight into it.
+            .onGloballyPositioned { coordinates ->
+                MediaThumbnailBounds.record(imageUri, coordinates.boundsInWindow())
+            }
     ) {
         if (imageUri.contains("/video/")) {
             // Videos now preview a REAL frame: the app ImageLoader registers

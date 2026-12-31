@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,11 +52,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,6 +74,8 @@ import com.pyqcr.data.db.ImageTagCrossRef
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
+import com.pyqcr.ui.component.MediaThumbnailBounds
+import com.pyqcr.ui.component.computeMediaZoomGeometry
 import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
@@ -101,6 +109,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -261,6 +270,90 @@ fun ImageDetailScreen(
     // image can never be dragged entirely out of view.
     var viewSize by remember { mutableStateOf(Size.Zero) }
 
+    // ---- Zoom transition between the thumbnail and the full screen viewer ---
+    // The picture enters the screen by growing out of the thumbnail it was
+    // opened from, and shrinks back into it when the viewer is dismissed
+    // (swipe down or back). [zoomProgress] is 0 = thumbnail, 1 = full screen.
+    var zoomProgress by remember(imageUri) {
+        mutableFloatStateOf(
+            if (enterDirection == 0 && MediaThumbnailBounds.of(imageUri) != null) 0f else 1f
+        )
+    }
+    var containerWindowRect by remember { mutableStateOf(Rect.Zero) }
+    // True while the viewer shrinks back into its thumbnail — the whole
+    // screen then fades out so the grid underneath takes over.
+    var zoomingOut by remember { mutableStateOf(false) }
+
+    // Aspect ratio of the picture, used to fit it into the thumbnail exactly.
+    val pictureAspect: Float = remember(imageItem) {
+        val item = imageItem
+        if (item != null && item.width > 0 && item.height > 0) {
+            item.width.toFloat() / item.height.toFloat()
+        } else {
+            0f
+        }
+    }
+
+    // Grow out of the thumbnail the first time the picture is shown. Only the
+    // "opened from a grid" case animates — swiping to the next photo inside the
+    // viewer stays full screen. The guard keeps the animation from restarting
+    // when the layout reports slightly different bounds.
+    var zoomAnimatedUri by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(imageUri, containerWindowRect) {
+        if (zoomAnimatedUri == imageUri) return@LaunchedEffect
+        // Wait until the viewer has a real size — before that the geometry
+        // (and therefore the zoom start point) is not known yet.
+        if (containerWindowRect.width <= 0f) return@LaunchedEffect
+        if (enterDirection == 0 && MediaThumbnailBounds.of(imageUri) != null) {
+            zoomAnimatedUri = imageUri
+            zoomProgress = 0f
+            animate(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = tween(280)
+            ) { fraction, _ ->
+                zoomProgress = fraction
+            }
+        } else {
+            zoomAnimatedUri = imageUri
+            zoomProgress = 1f
+        }
+    }
+
+    // Shrink back into the thumbnail, then leave the screen.
+    suspend fun animateZoomOut() {
+        if (MediaThumbnailBounds.of(imageUri) == null) return
+        zoomingOut = true
+        animate(
+            initialValue = zoomProgress,
+            targetValue = 0f,
+            animationSpec = tween(220)
+        ) { fraction, _ ->
+            zoomProgress = fraction
+        }
+    }
+
+    // The transform that maps the full screen picture onto its thumbnail.
+    val zoomGeometry = remember(containerWindowRect, pictureAspect, imageUri) {
+        computeMediaZoomGeometry(
+            container = containerWindowRect,
+            thumbnail = MediaThumbnailBounds.of(imageUri),
+            pictureAspect = pictureAspect
+        )
+    }
+    val zoomScale = lerp(zoomGeometry.scale, 1f, zoomProgress)
+    val zoomOffsetX = (zoomGeometry.thumbCenterX - containerWindowRect.center.x) * (1f - zoomProgress)
+    val zoomOffsetY = (zoomGeometry.thumbCenterY - containerWindowRect.center.y) * (1f - zoomProgress)
+
+    // System Back leaves the viewer too — shrink the picture back into its
+    // thumbnail first so the return reads as one continuous motion.
+    BackHandler {
+        coroutineScope.launch {
+            animateZoomOut()
+            onBack()
+        }
+    }
+
     // Runs the swipe outcome OUTSIDE the pointer-input restricted scope.
     LaunchedEffect(pendingSwipe) {
         if (pendingSwipe != 0) {
@@ -275,8 +368,11 @@ fun ImageDetailScreen(
                     delay(110)
                     onPreviousImage()
                 }
+                // Swipe down closes the viewer — shrink the picture back into
+                // its thumbnail first, then leave the screen.
                 3 -> {
                     delay(110)
+                    animateZoomOut()
                     onBack()
                 }
                 4 -> showDetailPanel = true
@@ -1250,10 +1346,19 @@ fun ImageDetailScreen(
 
             Box(
                 modifier = imageModifier
-                    .background(Color.Black)
+                    .background(
+                        if (zoomingOut) {
+                            Color.Black.copy(alpha = zoomProgress)
+                        } else {
+                            Color.Black
+                        }
+                    )
                     .clipToBounds()
                     .onSizeChanged {
                         viewSize = Size(it.width.toFloat(), it.height.toFloat())
+                    }
+                    .onGloballyPositioned { coordinates ->
+                        containerWindowRect = coordinates.boundsInWindow()
                     }
                     .graphicsLayer {
                         scaleX = scale
@@ -1365,6 +1470,27 @@ fun ImageDetailScreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
+                // The media itself lives in its own layer so the zoom
+                // transition can grow the picture out of its thumbnail (and
+                // shrink it back) without scaling the black backdrop.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .offset {
+                            IntOffset(
+                                zoomOffsetX.roundToInt(),
+                                zoomOffsetY.roundToInt()
+                            )
+                        }
+                        .graphicsLayer {
+                            scaleX = zoomScale
+                            scaleY = zoomScale
+                            // On entry the picture is fully visible while it
+                            // grows out of the thumbnail; on the way out it
+                            // fades away together with the zoom.
+                            alpha = if (zoomingOut) zoomProgress else 1f
+                        }
+                ) {
                 if (isVideo) {
                     // Plain video file (mediaStore /video/ uri opened from the
                     // folder grid): play it like the bin/vault viewers. The
@@ -1424,6 +1550,7 @@ fun ImageDetailScreen(
                             onClose = { showMotionVideo = false }
                         )
                     }
+                }
                 }
             }
 

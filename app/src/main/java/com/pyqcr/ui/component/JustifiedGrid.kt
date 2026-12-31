@@ -106,6 +106,7 @@ fun JustifiedGrid(
                             .width(itemWidthDp.dp)
                             .fillMaxHeight()
                             .background(Color.White)
+                            .recordMediaThumbnail(image.uri)
                             .then(
                                 Modifier.combinedClickable(
                                     onClick = { onImageClick?.invoke(image.uri) },

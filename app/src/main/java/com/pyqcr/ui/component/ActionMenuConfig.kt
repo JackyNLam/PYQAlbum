@@ -65,7 +65,8 @@ enum class ActionKey(val label: String) {
 data class ActionMenuLevel(
     val id: String,
     val label: String,
-    val isTop: Boolean = false
+    val isTop: Boolean = false,
+    val iconName: String? = null
 )
 
 data class ActionMenuEntry(
@@ -146,12 +147,38 @@ fun ActionKey.icon(): ImageVector = when (this) {
     ActionKey.MOVE_TO_VAULT -> Icons.Default.Lock
 }
 
-fun ActionMenuLevel.icon(): ImageVector? = when (id) {
-    "level_ai" -> Icons.Default.AutoAwesome
-    "level_tools" -> Icons.Default.Build
-    "level_organize" -> Icons.Default.Folder
-    else -> null
+/** Stable names used for persistence; the display names must not be renamed. */
+object ActionMenuIcons {
+    val candidates: List<Pair<String, ImageVector>> = listOf(
+        "Folder" to Icons.Default.Folder,
+        "AutoAwesome" to Icons.Default.AutoAwesome,
+        "Build" to Icons.Default.Build,
+        "Star" to Icons.Default.Star,
+        "Label" to Icons.Default.Label,
+        "Favorite" to Icons.Default.Favorite,
+        "Share" to Icons.Default.Share,
+        "Delete" to Icons.Default.Delete,
+        "Brush" to Icons.Default.Brush,
+        "Info" to Icons.Default.Info,
+        "Collections" to Icons.Default.Collections,
+        "PhotoSizeSelectLarge" to Icons.Default.PhotoSizeSelectLarge,
+        "Edit" to Icons.Default.Edit,
+        "GridOn" to Icons.Default.GridOn,
+        "Lock" to Icons.Default.Lock,
+        "Sell" to Icons.Default.Sell
+    )
+
+    fun iconFor(name: String?): ImageVector? =
+        candidates.firstOrNull { it.first == name }?.second
 }
+
+fun ActionMenuLevel.icon(): ImageVector? =
+    ActionMenuIcons.iconFor(iconName) ?: when (id) {
+        "level_ai" -> Icons.Default.AutoAwesome
+        "level_tools" -> Icons.Default.Build
+        "level_organize" -> Icons.Default.Folder
+        else -> null
+    }
 
 /**
  * Keeps the top level first and every level's actions in contiguous blocks.
@@ -231,12 +258,18 @@ object ActionMenuPrefs {
 
     /**
      * Compact, delimiter-safe format:
-     * levels=id|label|isTop;;entries=ACTION|levelId
+     * levels=id|label|isTop|iconName;;entries=ACTION|levelId
+     *
+     * The legacy three-field level format (without iconName) is still accepted
+     * by [decodeConfig], with the icon treated as unset.
      */
     private fun encodeConfig(config: ActionMenuConfig): String {
         val levels = config.levels.joinToString(";") { level ->
             val safeLabel = level.label.replace("|", "／").replace(";", "／")
-            "${level.id}|$safeLabel|${level.isTop}"
+            val iconName = level.iconName
+                ?.takeIf { ActionMenuIcons.iconFor(it) != null }
+                .orEmpty()
+            "${level.id}|$safeLabel|${level.isTop}|$iconName"
         }
         val entries = config.entries.joinToString(";") { "${it.action.name}|${it.levelId}" }
         return "$levels;;$entries"
@@ -249,8 +282,9 @@ object ActionMenuPrefs {
         for (part in parts[0].split(';')) {
             if (part.isBlank()) continue
             val pieces = part.split('|')
-            if (pieces.size != 3) return null
-            levels += ActionMenuLevel(pieces[0], pieces[1], pieces[2].toBoolean())
+            if (pieces.size != 3 && pieces.size != 4) return null
+            val iconName = pieces.getOrNull(3)?.takeIf { it.isNotBlank() }
+            levels += ActionMenuLevel(pieces[0], pieces[1], pieces[2].toBoolean(), iconName)
         }
         if (levels.none { it.isTop } || levels.count { it.isTop } != 1) return null
         val entries = mutableListOf<ActionMenuEntry>()

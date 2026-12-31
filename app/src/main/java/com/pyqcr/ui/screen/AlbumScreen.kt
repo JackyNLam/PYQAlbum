@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -4792,9 +4793,30 @@ private fun RecycleBinViewer(
     val swipeThreshold = with(LocalDensity.current) { 60.dp.toPx() }
     var scale by remember(item.uri) { mutableFloatStateOf(1f) }
     var offset by remember(item.uri) { mutableStateOf(Offset.Zero) }
-    var viewSize by remember { mutableStateOf(Size.Zero) }
+    val viewSize by remember { mutableStateOf(Size.Zero) }
     var showActions by remember(item.uri) { mutableStateOf(false) }
     var showVideo by remember(item.uri) { mutableStateOf(false) }
+    // Enter/exit zoom for the dialog viewer: the picture grows into place and
+    // shrinks away again when the viewer closes.
+    var viewerZoom by remember(item.uri) { mutableFloatStateOf(0f) }
+    val viewerScope = rememberCoroutineScope()
+    val closeWithZoom: () -> Unit = {
+        viewerScope.launch {
+            animate(
+                initialValue = viewerZoom,
+                targetValue = 0f,
+                animationSpec = tween(180)
+            ) { fraction, _ -> viewerZoom = fraction }
+            onClose()
+        }
+    }
+    LaunchedEffect(item.uri) {
+        animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = tween(240)
+        ) { fraction, _ -> viewerZoom = fraction }
+    }
     // Current on-device path of the binned row (RELATIVE_PATH + name on
     // Android 10+, DATA fallback elsewhere) — shown in the swipe-up panel.
     var currentPath by remember(item.uri) { mutableStateOf<String?>(null) }
@@ -4805,7 +4827,7 @@ private fun RecycleBinViewer(
     }
 
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = closeWithZoom,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -4824,7 +4846,7 @@ private fun RecycleBinViewer(
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = closeWithZoom) {
                         Icon(
                             Icons.Default.ArrowBack,
                             contentDescription = "Back",
@@ -4911,7 +4933,7 @@ private fun RecycleBinViewer(
                                 // Gesture ended at scale 1 — decide swipe action
                                 if (!transformMode) {
                                     if (verticalAccum > swipeThreshold) {
-                                        onClose()
+                                        closeWithZoom()
                                     } else if (verticalAccum < -swipeThreshold) {
                                         showActions = true
                                     } else if (horizontalAccum < -swipeThreshold) {
@@ -4937,6 +4959,17 @@ private fun RecycleBinViewer(
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    // Zoom transition layer: the picture grows into place and
+                    // shrinks away again when the viewer closes.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 0.86f + 0.14f * viewerZoom
+                                scaleY = 0.86f + 0.14f * viewerZoom
+                                alpha = viewerZoom
+                            }
+                    ) {
                     if (item.isVideo) {
                         if (!showVideo) {
                             Box(
@@ -4967,6 +5000,7 @@ private fun RecycleBinViewer(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit
                         )
+                    }
                     }
                     if (!showActions) {
                         Text(

@@ -1,5 +1,6 @@
 package com.pyqcr.ui.screen
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -104,10 +105,16 @@ fun TagScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(tagImages, key = { it.uri }) { image ->
-                        ImageThumbnail(
-                            imageUri = image.uri,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onImageClick(image.uri) }
+                        ) {
+                            ImageThumbnail(
+                                imageUri = image.uri,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
                 GridScrollBar(tagImagesGridState)
