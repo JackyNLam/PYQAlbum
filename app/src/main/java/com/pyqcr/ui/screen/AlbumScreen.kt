@@ -4793,7 +4793,7 @@ private fun RecycleBinViewer(
     val swipeThreshold = with(LocalDensity.current) { 60.dp.toPx() }
     var scale by remember(item.uri) { mutableFloatStateOf(1f) }
     var offset by remember(item.uri) { mutableStateOf(Offset.Zero) }
-    val viewSize by remember { mutableStateOf(Size.Zero) }
+    var viewSize by remember { mutableStateOf(Size.Zero) }
     var showActions by remember(item.uri) { mutableStateOf(false) }
     var showVideo by remember(item.uri) { mutableStateOf(false) }
     // Enter/exit zoom for the dialog viewer: the picture grows into place and
