@@ -50,6 +50,7 @@
 - **資料夾模式**：兩欄資料夾卡片（圖片＋影片合計數量），可依修改日期/數量/名稱排序；進入資料夾後媒體格可排序與 **Group by**（Day/Month/Year/Rating/AI Score），長按分組標頭可整組多選。
 - **Album View 自訂順序**：相簿清單可切到「Custom order (drag)」，長按卡片左上角拖曳把手即可拖曳排序；拖曳時依手指所在的格位即時重排（卡片放大、抬升並讓位），放開後用單一 Room transaction 寫入順序，重新開啟 App 後仍保留。其餘建立時間、名稱、項目數、最後修改時間排序選項亦保留。
 - **全螢幕檢視器**：無頂欄；下滑返回、上滑顯示浮動動作列（Info / Tags / AI Rating / AI Edit / Favourite / Resize / Rename / Text / Read QR / WeChat Grid / Copy / Move / Vault / Delete）；左右滑依目前顯示順序切換；縮放最高 30x（原生解析度）、平移 1:1 並限制邊界。
+- **所有媒體皆可縮放**：主檢視器、Photo Vault、回收桶共用 `ui/component/MediaZoomGesture.kt` 的 `mediaZoomGestures`，在 Initial pointer pass 攔截雙指縮放與放大後平移，因此影片、GIF、動態照片等內含播放器/AndroidView 的媒體不會再吃掉手勢；雙擊切換 1x/3x 同樣生效。縮放與平移狀態以媒體 URI/id 為 key，切換媒體時重置。影片中央左右滑快轉會避開雙指手勢。
 - **大圖 zoom 過渡**：所有媒體（資料夾格、相簿、自訂相簿、Search、Tag、Rating、回收桶、Photo Vault）點開大圖時，畫面由縮圖位置放大到全螢幕；下滑或按返回離開大圖時，畫面縮小回原縮圖位置後才關閉（縮圖座標記錄於 `MediaTransition.kt` 的 `MediaThumbnailBounds`）。檢視器全程使用不透明純黑背景（Scaffold containerColor 也是黑色），離開時不再淡出背景，避免返回上一層時閃白。
 - **影片/GIF/動態照片**：影片顯示實際解碼幀並可播放（播放/暫停、拖曳進度、±10 秒、截圖）；GIF/動態 WebP 自動播放且有相同控制列；Motion Photo 可抽播放內嵌影片。
 - 狀態還原：還原所在資料夾與滾動位置、縮放取景；返回時錨點維持同一張縮圖。
@@ -70,7 +71,7 @@
 - **Copy / Move**：目的地先用 App 內資料夾選擇器（資料夾卡片），可切 All folders 檔案瀏覽器或 System SAF。Copy 依 MediaStore → 直接檔案 → SAF 順序寫入。Move 優先 in-place 更新 `RELATIVE_PATH`（同一 row、URI 與 metadata 保留）；不行才 probe → 複製 → 驗證大小 → 無對話框刪原件，刪不掉就保留並回報。舊的 `renameTo` 路徑已移除。
 - **Delete**：Android 11+ 先移入系統回收站（直接寫 `IS_TRASHED=1`，不彈確認框），再處理非自有檔案；必要時一次性導向 All files access，且**絕不開 SAF 資料夾選擇器**。嘗試多種 provider URI 形式；輪詢 `awaitTrashedRows` 等待 trash flag 生效；`survivingUris` 驗證後用單一 toast 誠實回報 `x/y`；失敗顯示詳細診斷對話框並寫 logcat（`FileOpHelper`）。
 - **Recycle Bin**：保留原資料夾結構；每資料夾可批次 Restore / Delete permanently；處理多 volume、trash URI、untrash 失敗回滾、consent dialog 結果驗證；全螢幕檢視器支援縮放、上滑動作面板、左右切換、影片播放。
-- **Collage**：≥2 張，選背景色、欄數 2–5、順序，輸出並自動加上唯一 `Collage <timestamp>` 標籤，輸入原圖與拼圖輸出都會被標記（Folder View 與 Album View 皆同；Album View 經 `SearchBatchActions` 的 `autoTagCollage` 共用流程並寫入 Room `ImageEntity`）。
+- **Collage**：≥2 張，選背景色、欄數 2–5、順序，輸出並自動加上唯一 `Collage <timestamp>` 標籤，輸入原圖與拼圖輸出都會被標記（Folder View 與 Album View 皆同；Album View 經 `SearchBatchActions` 的 `autoTagCollage` 共用流程並寫入 Room `ImageEntity`）。**在 Album View 產生的拼圖會自動加入目前開啟的相簿**（`sourceAlbumId`，透過 `AlbumStore.addToAlbum` 寫入 `album_items`），完成訊息會同時標明已加入相簿。
 - **Resize**（批次/單張）：500/1000/2000/自訂寬、可選 Pad to square + 背景色。
 - **Favourite**：寫 MediaStore `IS_FAVORITE`（Android 13+ 優先用 `createFavoriteRequest`，11/12 直接寫入並驗證）；同步鏡像到 `Pictures/PYQAlbum/Favourites/` 讓微信等只認檔案的 picker 看得到；啟動時冪等清理/補齊，禁止重複鏡像。系統相簿設定的最愛也會在回前景時重讀。
 - **All files access**：照片權限後詢問一次 `MANAGE_EXTERNAL_STORAGE`，用於全機資料夾瀏覽/複製/移動/匯出；HONOR 平行空間等拒寫目錄時自動申請一個頂層 SAF tree grant 並持久記住（`SafGrantStore`），之後同樹寫入不再詢問。
@@ -84,9 +85,9 @@
 - 保留來源資料夾結構；可從相簿全螢幕選圖匯入（含影片），匯入後不自動加密。
 - **Encrypt**：AES-256-GCM，每檔隨機 salt + PBKDF2 + `PYQVAULT1` header，明文刪除；加密項目顯示 🔒，未解密不能檢視或移出。
 - **Decrypt**：輸入儲存金鑰，逐檔長度驗證後原子 temp-file 交換，金鑰錯誤則全不動。
-- **Move out**：回到原資料夾（標準媒體目錄）否則 `Pictures/PYQAlbum`，逐位元組驗證後才移除保險箱副本；移出選擇畫面的卡片標題為 **Original path**、檢視器動作面板與保險箱格仔都會顯示該項目的 **Original path**（匯入時保存的完整來源路徑，舊資料以 relPath／相簿名 fallback）；移出完成的 Toast 也會附上來源路徑摘要。
-- 批次列與資料夾視圖同款單列列；檢視器支援 30x 縮放、左右瀏覽、上滑動作、下滑關閉、影片播放、Read QR。
-- **Vault 內部資料夾移動**：可從資料夾內多選或全螢幕檢視器動作列，把項目移到保險箱內的其他既有資料夾，也可輸入名稱建立新資料夾；只更新保險箱分類 metadata，不改動加密內容或媒體 bytes。
+- **Move out**：回到原資料夾（標準媒體目錄）否則 `Pictures/PYQAlbum`，逐位元組驗證後才移除保險箱副本。移出目的選擇畫面上方有可自動換行的 **Original path** 資訊面板（完整顯示長路徑，不再被卡片截斷），並標明實際會還原到的資料夾 **Restore original folder(s)**；若原資料夾不是標準媒體目錄而會改放到 `Pictures/PYQAlbum`，會以醒目提示說明。檢視器動作面板也顯示完整 **Original path** 與實際還原位置；格仔只顯示精簡路徑。移出完成的 Toast 會附上實際目的地。
+- 批次列與資料夾視圖同款單列列；檢視器支援 30x 縮放（含影片/GIF）、左右瀏覽、上滑動作、下滑關閉、影片播放、Read QR。
+- **Vault 內部資料夾移動**：可從資料夾內多選或全螢幕檢視器動作列，把項目移到保險箱內的其他既有資料夾，也可輸入名稱建立新資料夾；只更新保險箱分類 metadata，不改動加密內容或媒體 bytes。匯入時的資料夾另存於 `importedFolder`，被 vault 內移動過的項目在格仔顯示 `↪` 標記、檢視器與移出畫面會提醒「已於 vault 內移動，移出仍沿用匯入時原路徑」，避免誤認 recovery path。
 
 ### 對外 Picker（PickImageActivity）
 - 註冊 `ACTION_GET_CONTENT`（`image/*`）與 `ACTION_PICK`；開啟資料夾視圖，分 **Folders / Tags（含 Favourites）/ All photos** 分頁；支援 caller 的 `EXTRA_ALLOW_MULTIPLE` 跨資料夾/標籤多選，回傳 content URIs 與讀取授權（`data`、`ClipData`、`EXTRA_STREAM`）。

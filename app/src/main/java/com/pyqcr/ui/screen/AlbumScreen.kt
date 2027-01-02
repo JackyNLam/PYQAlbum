@@ -21,8 +21,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -4885,53 +4883,42 @@ private fun RecycleBinViewer(
                             translationX = offset.x
                             translationY = offset.y
                         }
+                        .mediaZoomGestures(
+                            gestureKey = item.uri,
+                            scale = { scale },
+                            onScaleChange = { scale = it },
+                            offset = { offset },
+                            onOffsetChange = { offset = it },
+                            clampOffset = { candidate, s ->
+                                clampBinViewerOffset(candidate, s, viewSize)
+                            }
+                        )
                         .pointerInput(item.uri) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
-                                var transformMode = scale > 1f
+                                var multiTouch = false
+                                var childConsumed = false
                                 var verticalAccum = 0f
                                 var horizontalAccum = 0f
                                 do {
                                     val event = awaitPointerEvent()
                                     val pressedCount = event.changes.count { it.pressed }
-                                    if (pressedCount >= 2) transformMode = true
-                                    if (transformMode) {
-                                        if (pressedCount >= 2) {
-                                            val zoomChange = event.calculateZoom()
-                                            val panChange = event.calculatePan()
-                                            val newScale = (scale * zoomChange).coerceIn(1f, 30f)
-                                            scale = newScale
-                                            offset = if (newScale > 1f)
-                                                clampBinViewerOffset(
-                                                    offset + panChange * newScale,
-                                                    newScale,
-                                                    viewSize
-                                                )
-                                            else
-                                                Offset.Zero
-                                        } else if (pressedCount == 1) {
-                                            val single = event.changes.first { it.pressed }
-                                            offset = clampBinViewerOffset(
-                                                offset + single.positionChange() * scale,
-                                                scale,
-                                                viewSize
-                                            )
-                                        }
-                                        event.changes.forEach {
-                                            if (it.positionChanged()) it.consume()
-                                        }
-                                    } else {
-                                        val single = event.changes.firstOrNull { it.pressed }
-                                            ?: continue
-                                        if (single.positionChanged()) {
-                                            verticalAccum += single.positionChange().y
-                                            horizontalAccum += single.positionChange().x
-                                            single.consume()
-                                        }
+                                    if (pressedCount >= 2) multiTouch = true
+                                    if (multiTouch || scale > 1f) continue
+                                    val single = event.changes.firstOrNull { it.pressed }
+                                        ?: continue
+                                    if (single.isConsumed) {
+                                        childConsumed = true
+                                        continue
+                                    }
+                                    if (single.positionChanged()) {
+                                        verticalAccum += single.positionChange().y
+                                        horizontalAccum += single.positionChange().x
+                                        single.consume()
                                     }
                                 } while (event.changes.any { it.pressed })
                                 // Gesture ended at scale 1 — decide swipe action
-                                if (!transformMode) {
+                                if (!multiTouch && !childConsumed && scale <= 1f) {
                                     if (verticalAccum > swipeThreshold) {
                                         closeWithZoom()
                                     } else if (verticalAccum < -swipeThreshold) {

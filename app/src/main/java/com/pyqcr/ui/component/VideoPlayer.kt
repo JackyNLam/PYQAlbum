@@ -326,8 +326,12 @@ fun VideoPlayer(
                             var sinceJump = 0f
                             while (true) {
                                 val event = awaitPointerEvent()
+                                // A two-finger pinch belongs to the viewer's
+                                // zoom gesture — never turn it into a seek.
+                                if (event.changes.count { it.pressed } >= 2) break
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
+                                if (change.isConsumed) break
                                 val delta = change.positionChange()
                                 if (mode == 0) {
                                     accumX += delta.x

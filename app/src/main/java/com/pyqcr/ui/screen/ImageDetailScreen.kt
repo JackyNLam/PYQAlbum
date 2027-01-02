@@ -21,8 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -76,6 +74,7 @@ import com.pyqcr.data.model.ImageItem
 import com.pyqcr.data.repository.AlbumRepository
 import com.pyqcr.ui.component.MediaThumbnailBounds
 import com.pyqcr.ui.component.computeMediaZoomGeometry
+import com.pyqcr.ui.component.mediaZoomGestures
 import com.pyqcr.ui.component.ActionKey
 import com.pyqcr.ui.component.AddToAlbumDialog
 import com.pyqcr.ui.component.AppSnackbarHost
@@ -244,8 +243,10 @@ fun ImageDetailScreen(
     // Swipe navigation is only active while scale == 1; while zoomed, single-finger
     // drags pan the image instead. Both values are saveable so the viewer keeps
     // the same framing after the activity is recreated.
-    var scale by rememberSaveable { mutableFloatStateOf(1f) }
-    var offset by rememberSaveable(stateSaver = OffsetSaver) { mutableStateOf(Offset.Zero) }
+    var scale by rememberSaveable(imageUri) { mutableFloatStateOf(1f) }
+    var offset by rememberSaveable(imageUri, stateSaver = OffsetSaver) {
+        mutableStateOf(Offset.Zero)
+    }
 
     // Swipe feedback: the photo itself never moves. A soft directional arrow
     // fades in while the finger travels so the user knows which way the swipe
@@ -1366,72 +1367,62 @@ fun ImageDetailScreen(
                         translationY = offset.y
                         alpha = enterFade
                     }
-                    .pointerInput(Unit) {
-                        // Unified gesture handling:
-                        //  - scale == 1: single-finger swipe navigates (down → back,
-                        //    up → detail panel, left → next, right → previous)
-                        //  - scale  > 1: single-finger drag pans, two-finger pinch zooms
+                    .mediaZoomGestures(
+                        gestureKey = imageUri,
+                        scale = { scale },
+                        onScaleChange = { scale = it },
+                        offset = { offset },
+                        onOffsetChange = { offset = it },
+                        clampOffset = { candidate, s -> clampPanOffset(candidate, s) }
+                    )
+                    .pointerInput(imageUri) {
+                        // Single-finger navigation at scale 1:
+                        //  - down → back, up → detail panel, left/right → neighbour
+                        // Pinch/pan while zoomed is handled by mediaZoomGestures
+                        // (in the Initial pass) so child players cannot swallow it.
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            var transformMode = scale > 1f
+                            var multiTouch = false
+                            var childConsumed = false
                             var verticalAccum = 0f
                             var horizontalAccum = 0f
                             do {
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
-                                // A second finger switches the gesture into pan/zoom mode
-                                if (pressedCount >= 2) transformMode = true
-                                if (transformMode) {
-                                    if (pressedCount >= 2) {
-                                        val zoomChange = event.calculateZoom()
-                                        val panChange = event.calculatePan()
-                                        val newScale = (scale * zoomChange).coerceIn(1f, 30f)
-                                        scale = newScale
-                                        offset = if (newScale > 1f)
-                                            clampPanOffset(offset + panChange * newScale, newScale)
-                                        else
-                                            Offset.Zero
-                                    } else if (pressedCount == 1) {
-                                        val change = event.changes.first { it.pressed }
-                                        // Pointer coordinates arrive in the layer's LOCAL space,
-                                        // already divided by the layer's scale (the graphicsLayer
-                                        // transform is applied to this node) — multiply by the
-                                        // current scale so the image tracks the finger 1:1 at any
-                                        // zoom level, then clamp so it never leaves the viewport.
-                                        offset = clampPanOffset(
-                                            offset + change.positionChange() * scale,
-                                            scale
-                                        )
-                                    }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else {
-                                    val change = event.changes.firstOrNull { it.pressed } ?: continue
-                                    // A child (e.g. the video player's center seek
-                                    // swipe) already claimed this gesture.
-                                    if (change.isConsumed) continue
-                                    if (change.positionChanged()) {
-                                        verticalAccum += change.positionChange().y
-                                        horizontalAccum += change.positionChange().x
-                                        // Directional hint only: the photo stays
-                                        // put while the finger moves.
-                                        hintArrow =
-                                            if (kotlin.math.abs(horizontalAccum) >
-                                                kotlin.math.abs(verticalAccum)
-                                            ) {
-                                                if (horizontalAccum < 0f) -1 else 1
-                                            } else {
-                                                if (verticalAccum < 0f) 2 else 3
-                                            }
-                                        hintActive = true
-                                        change.consume()
-                                    }
+                                if (pressedCount >= 2) multiTouch = true
+                                if (multiTouch || scale > 1f) {
+                                    hintActive = false
+                                    continue
+                                }
+                                val change = event.changes.firstOrNull { it.pressed } ?: continue
+                                // A child (e.g. the video player's center seek
+                                // swipe) already claimed this gesture.
+                                if (change.isConsumed) {
+                                    childConsumed = true
+                                    continue
+                                }
+                                if (change.positionChanged()) {
+                                    verticalAccum += change.positionChange().y
+                                    horizontalAccum += change.positionChange().x
+                                    // Directional hint only: the photo stays
+                                    // put while the finger moves.
+                                    hintArrow =
+                                        if (kotlin.math.abs(horizontalAccum) >
+                                            kotlin.math.abs(verticalAccum)
+                                        ) {
+                                            if (horizontalAccum < 0f) -1 else 1
+                                        } else {
+                                            if (verticalAccum < 0f) 2 else 3
+                                        }
+                                    hintActive = true
+                                    change.consume()
                                 }
                             } while (event.changes.any { it.pressed })
                             // Gesture ended at scale 1 — only record the outcome
                             // here. Animating/navigating must happen outside the
                             // restricted awaitEachGesture scope (see the
                             // pendingSwipe effect above).
-                            if (!transformMode && !swipeLocked) {
+                            if (!multiTouch && !childConsumed && scale <= 1f && !swipeLocked) {
                                 // Lock synchronously so a second gesture that
                                 // ends before the outcome effect runs cannot
                                 // queue a duplicate navigation.
@@ -1452,7 +1443,7 @@ fun ImageDetailScreen(
                             }
                         }
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(imageUri) {
                         // Double-tap toggles between fitted and 3x zoom
                         detectTapGestures(
                             onDoubleTap = {

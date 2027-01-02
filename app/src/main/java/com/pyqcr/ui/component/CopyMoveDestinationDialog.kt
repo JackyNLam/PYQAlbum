@@ -77,7 +77,8 @@ fun CopyMoveDestinationDialog(
     onPickSystem: (() -> Unit)? = null,
     title: String? = null,
     extraCardLabel: String? = null,
-    onPickExtra: (() -> Unit)? = null
+    onPickExtra: (() -> Unit)? = null,
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val root = remember { Environment.getExternalStorageDirectory() }
@@ -115,6 +116,11 @@ fun CopyMoveDestinationDialog(
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(Modifier.height(4.dp))
+                if (headerContent != null) {
+                    Spacer(Modifier.height(4.dp))
+                    headerContent()
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 if (!browsing) {
                     Text(

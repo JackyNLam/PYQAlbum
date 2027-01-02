@@ -24,8 +24,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -98,6 +96,7 @@ import com.pyqcr.ui.component.QrCodeEmptyDialog
 import com.pyqcr.ui.component.QrCodeResultDialog
 import com.pyqcr.ui.component.QrScanResult
 import com.pyqcr.ui.component.VideoPlayer
+import com.pyqcr.ui.component.mediaZoomGestures
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.ui.util.MediaStoreUtils
 import com.pyqcr.util.MotionPhotoExtractor
@@ -574,15 +573,28 @@ fun VaultScreen(onBack: () -> Unit) {
                 refreshEntries()
                 vaultMultiSelect = false
                 vaultSelection = emptySet()
-                val where = destRelPath?.trim('/')?.takeIf { it.isNotBlank() }
-                    ?: "its original folder"
-                val from = originalPathSummary(targets)
+                val where = if (!destRelPath.isNullOrBlank()) {
+                    destRelPath.trim('/')
+                } else {
+                    val destinations = targets
+                        .map { VaultStorage.defaultMoveOutRelativePath(it).trim('/') }
+                        .distinct()
+                    if (destinations.size == 1) destinations.first()
+                    else "their restore folders"
+                }
+                val fallbackNotice = if (destRelPath == null &&
+                    targets.any { it.restorePathDiffersFromOriginal() }
+                ) {
+                    " (original folder is not a standard media folder)"
+                } else {
+                    ""
+                }
                 Toast.makeText(
                     context,
                     if (ok == targets.size) {
-                        "Moved $ok file(s) to $where (from $from)"
+                        "Moved $ok file(s) to $where$fallbackNotice"
                     } else {
-                        "Moved $ok of ${targets.size} file(s) to $where (from $from)"
+                        "Moved $ok of ${targets.size} file(s) to $where$fallbackNotice"
                     },
                     Toast.LENGTH_SHORT
                 ).show()
@@ -1252,67 +1264,58 @@ fun VaultScreen(onBack: () -> Unit) {
                                 translationX = viewerOffset.x
                                 translationY = viewerOffset.y
                             }
+                            .mediaZoomGestures(
+                                gestureKey = viewingEntry?.id,
+                                scale = { viewerScale },
+                                onScaleChange = { viewerScale = it },
+                                offset = { viewerOffset },
+                                onOffsetChange = { viewerOffset = it },
+                                clampOffset = { candidate, s ->
+                                    clampViewerOffset(candidate, s, viewerSize)
+                                }
+                            )
                             .pointerInput(viewingEntry?.id) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
-                                    var transformMode = viewerScale > 1f
+                                    var multiTouch = false
+                                    var childConsumed = false
                                     var verticalAccum = 0f
                                     var horizontalAccum = 0f
                                     do {
                                         val event = awaitPointerEvent()
                                         val pressedCount = event.changes.count { it.pressed }
-                                        if (pressedCount >= 2) transformMode = true
-                                        if (transformMode) {
-                                            if (pressedCount >= 2) {
-                                                val zoomChange = event.calculateZoom()
-                                                val panChange = event.calculatePan()
-                                                val newScale =
-                                                    (viewerScale * zoomChange).coerceIn(1f, 30f)
-                                                viewerScale = newScale
-                                                viewerOffset = if (newScale > 1f) {
-                                                    clampViewerOffset(
-                                                        viewerOffset + panChange * newScale,
-                                                        newScale,
-                                                        viewerSize
-                                                    )
+                                        if (pressedCount >= 2) multiTouch = true
+                                        if (multiTouch || viewerScale > 1f) {
+                                            hintActive = false
+                                            continue
+                                        }
+                                        val single = event.changes.firstOrNull { it.pressed }
+                                            ?: continue
+                                        // A child (video center seek swipe) already claimed it.
+                                        if (single.isConsumed) {
+                                            childConsumed = true
+                                            continue
+                                        }
+                                        if (single.positionChanged()) {
+                                            verticalAccum += single.positionChange().y
+                                            horizontalAccum += single.positionChange().x
+                                            // Directional hint only: the photo
+                                            // stays put while the finger moves.
+                                            hintArrow =
+                                                if (kotlin.math.abs(horizontalAccum) >
+                                                    kotlin.math.abs(verticalAccum)
+                                                ) {
+                                                    if (horizontalAccum < 0f) -1 else 1
                                                 } else {
-                                                    Offset.Zero
+                                                    if (verticalAccum < 0f) 2 else 3
                                                 }
-                                            } else if (pressedCount == 1) {
-                                                val single = event.changes.first { it.pressed }
-                                                viewerOffset = clampViewerOffset(
-                                                    viewerOffset + single.positionChange() * viewerScale,
-                                                    viewerScale,
-                                                    viewerSize
-                                                )
-                                            }
-                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                        } else {
-                                            val single = event.changes.firstOrNull { it.pressed }
-                                                ?: continue
-                                            // A child (video center seek swipe) already claimed it.
-                                            if (single.isConsumed) continue
-                                            if (single.positionChanged()) {
-                                                verticalAccum += single.positionChange().y
-                                                horizontalAccum += single.positionChange().x
-                                                // Directional hint only: the photo
-                                                // stays put while the finger moves.
-                                                hintArrow =
-                                                    if (kotlin.math.abs(horizontalAccum) >
-                                                        kotlin.math.abs(verticalAccum)
-                                                    ) {
-                                                        if (horizontalAccum < 0f) -1 else 1
-                                                    } else {
-                                                        if (verticalAccum < 0f) 2 else 3
-                                                    }
-                                                hintActive = true
-                                                single.consume()
-                                            }
+                                            hintActive = true
+                                            single.consume()
                                         }
                                     } while (event.changes.any { it.pressed })
                                     // Gesture ended at scale 1 — record the outcome only;
                                     // the effect above animates/navigates.
-                                    if (!transformMode) {
+                                    if (!multiTouch && !childConsumed && viewerScale <= 1f) {
                                         if (!swipeLocked) {
                                             val list = entries.filter {
                                                 it.folder.ifBlank { "Uncategorised" } == currentFolder
@@ -1338,6 +1341,8 @@ fun VaultScreen(onBack: () -> Unit) {
                                         } else {
                                             hintActive = false
                                         }
+                                    } else {
+                                        hintActive = false
                                     }
                                 }
                             }
@@ -1530,14 +1535,37 @@ fun VaultScreen(onBack: () -> Unit) {
                                     Text("Hide", color = Color.White.copy(alpha = 0.7f))
                                 }
                             }
-                            Text(
-                                text = "Original path: ${entry.originalPathForDisplay()}",
-                                color = Color.White.copy(alpha = 0.8f),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Original path",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                Text(
+                                    text = entry.originalPathForDisplay(),
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (entry.movedInVault()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "↪ Moved in vault to \"${entry.folder}\" — move out still restores the original path above.",
+                                        color = Color(0xFFFFD54F),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (entry.restorePathDiffersFromOriginal()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "Move out will place it in ${entry.restoreFolderPath()} (the original folder is not a standard media folder).",
+                                        color = Color(0xFFFFD54F),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -2286,18 +2314,23 @@ fun VaultScreen(onBack: () -> Unit) {
 
     // ===================== Move out destination chooser =====================
     if (showMoveOutDialog) {
-        // The API card has a two-line, ellipsised title. Put the path on the
-        // second line so even very long source paths remain readable without
-        // widening the chooser.
-        val originalPathText = originalPathSummary(moveOutTargets)
+        // Show the full original path(s) and the exact restore destination in
+        // a wrapping info panel above the folder grid — long paths used to be
+        // truncated inside the small destination card.
+        val targetsSnapshot = moveOutTargets
         CopyMoveDestinationDialog(
             isCopy = false,
-            title = if (moveOutTargets.size == 1) {
+            title = if (targetsSnapshot.size == 1) {
                 "Move out to folder"
             } else {
-                "Move ${moveOutTargets.size} items out to folder"
+                "Move ${targetsSnapshot.size} items out to folder"
             },
-            extraCardLabel = "Original path\n$originalPathText",
+            extraCardLabel = if (targetsSnapshot.size == 1) {
+                "Restore original folder"
+            } else {
+                "Restore original folders"
+            },
+            headerContent = { VaultMoveOutPathInfo(targetsSnapshot) },
             onPickExtra = {
                 val targets = moveOutTargets
                 showMoveOutDialog = false
@@ -2334,6 +2367,104 @@ fun VaultScreen(onBack: () -> Unit) {
                 moveOutTargets = emptyList()
             }
         )
+    }
+}
+
+/**
+ * Full, readable path information for the Move out destination dialog. Long
+ * original paths wrap instead of being ellipsised, and the exact recovery
+ * destination (plus any surprise fallback or in-vault folder move) is shown
+ * so the user cannot mistake where the file will land.
+ */
+@Composable
+private fun VaultMoveOutPathInfo(targets: List<VaultEntry>) {
+    if (targets.isEmpty()) return
+    val single = targets.singleOrNull()
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = if (single != null) "Original path" else "Original paths of ${targets.size} items",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(2.dp))
+            if (single != null) {
+                Text(
+                    text = single.originalPathForDisplay(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Text(
+                    text = "Pick \"Restore original folders\" to restore each item to its own original path:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                targets.take(2).forEach { entry ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "${entry.displayName}\n${entry.originalPathForDisplay()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (targets.size > 2) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "… and ${targets.size - 2} more",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            val movedCount = targets.count { it.movedInVault() }
+            if (movedCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (single != null) {
+                        "Moved in vault to \"${single.folder}\" — move out still restores the original path above."
+                    } else {
+                        "$movedCount item(s) were moved between vault folders; move out still uses their original import paths."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            val fallbackCount = targets.count { it.restorePathDiffersFromOriginal() }
+            if (fallbackCount > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (single != null) {
+                        "Will be placed in ${single.restoreFolderPath()} because the original folder is not a standard media folder."
+                    } else {
+                        "$fallbackCount item(s) will be placed in ${targets.first { it.restorePathDiffersFromOriginal() }.restoreFolderPath()} because their original folder is not a standard media folder."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (single != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Will restore to ${single.restoreFolderPath()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
@@ -2444,12 +2575,14 @@ private fun VaultCell(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                // Show original path for better context
-                val originalPath = entry.originalPathForDisplay()
-                if (originalPath.isNotEmpty() && originalPath != entry.displayName) {
+                // Show the original path (with a moved-in-vault mark) for context
+                val originalPath = entry.compactOriginalPathForDisplay()
+                if (originalPath.isNotEmpty() &&
+                    entry.originalPathForDisplay() != entry.displayName
+                ) {
                     Text(
-                        text = originalPath,
-                        color = Color.LightGray,
+                        text = if (entry.movedInVault()) "↪ $originalPath" else originalPath,
+                        color = if (entry.movedInVault()) Color(0xFFFFD54F) else Color.LightGray,
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2694,6 +2827,7 @@ data class VaultEntry(
     val folder: String,
     val relPath: String,
     val originalPath: String? = null,
+    val importedFolder: String? = null,
     val encrypted: Boolean,
     val hidden: Boolean,
     val dateAdded: Long,
@@ -2713,6 +2847,62 @@ fun VaultEntry.originalPathForDisplay(): String {
     }
     return displayName.ifBlank { "Original location unavailable" }
 }
+
+/** Shortened path for compact grid cells (keeps the part after the storage root). */
+fun VaultEntry.compactOriginalPathForDisplay(): String {
+    val full = originalPathForDisplay()
+    val root = android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') + "/"
+    return if (full.startsWith(root)) full.removePrefix(root) else full
+}
+
+/** Folder name the item was imported from — survives in-vault folder moves. */
+fun VaultEntry.importedFolderName(): String? {
+    importedFolder?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val path = originalPath?.trim()?.takeIf { it.isNotEmpty() }
+    if (path != null) {
+        val parent = path.trimEnd('/').substringBeforeLast('/', "")
+            .substringAfterLast('/')
+        if (parent.isNotBlank()) return parent
+    }
+    val relative = relPath.trim().trim('/')
+    if (relative.isNotEmpty()) {
+        val parent = relative.substringBeforeLast('/', "")
+            .substringAfterLast('/')
+        if (parent.isNotBlank()) return parent
+    }
+    return folder.trim().takeIf { it.isNotEmpty() }
+}
+
+/** True when "Move folder" changed this item's vault folder after import. */
+fun VaultEntry.movedInVault(): Boolean {
+    val imported = importedFolderName() ?: return false
+    return folder.isNotBlank() && !folder.equals(imported, ignoreCase = true)
+}
+
+/** Original parent folder relative to the primary storage root. */
+fun VaultEntry.originalRelativeFolder(): String {
+    val parent = originalPathForDisplay().trimEnd('/').substringBeforeLast('/', "")
+    return parent
+        .removePrefix("/storage/emulated/0/")
+        .removePrefix("/storage/emulated/0")
+        .trim('/')
+}
+
+/** Folder the entry will actually be restored to on default Move out. */
+fun VaultEntry.restoreRelativeFolder(): String =
+    VaultStorage.defaultMoveOutRelativePath(this).trim('/')
+
+/** True when default Move out cannot use the original folder (uses PYQAlbum). */
+fun VaultEntry.restorePathDiffersFromOriginal(): Boolean {
+    val original = originalRelativeFolder()
+    val destination = restoreRelativeFolder()
+    return original.isNotEmpty() && !original.equals(destination, ignoreCase = true)
+}
+
+/** Absolute display path of the folder used by default Move out. */
+fun VaultEntry.restoreFolderPath(): String =
+    android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') +
+        "/" + restoreRelativeFolder()
 
 /** First original path plus the number of other targets, for batch messages. */
 fun originalPathSummary(entries: List<VaultEntry>): String {
@@ -2734,6 +2924,8 @@ data class VaultMeta(
     val folder: String = "",
     val relPath: String = "",
     val originalPath: String? = null,
+    /** Folder recorded at import time; [folder] may change via Move folder. */
+    val importedFolder: String? = null,
     val encrypted: Boolean = false,
     val hidden: Boolean = false,
     val dateAdded: Long = 0L,
@@ -3056,6 +3248,7 @@ object VaultStorage {
                 // metadata file can deserialize this as null. Normalise it
                 // here rather than exposing the missing value to the UI.
                 originalPath = meta.originalPath?.trim()?.takeIf { it.isNotEmpty() },
+                importedFolder = meta.importedFolder?.trim()?.takeIf { it.isNotEmpty() },
                 encrypted = meta.encrypted,
                 hidden = meta.hidden,
                 dateAdded = meta.dateAdded,
@@ -3113,6 +3306,7 @@ object VaultStorage {
                 folder = folder,
                 relPath = relPath,
                 originalPath = originalPath,
+                importedFolder = folder,
                 encrypted = false,
                 hidden = false,
                 dateAdded = System.currentTimeMillis(),
@@ -3449,6 +3643,10 @@ object VaultStorage {
      * Download), otherwise Pictures/PYQAlbum — MediaStore inserts cannot create
      * files under non-standard roots without All-files access.
      */
+    /** RELATIVE_PATH used when moving [entry] out without an explicit target. */
+    fun defaultMoveOutRelativePath(entry: VaultEntry): String =
+        restoreRelativePath(entry.relPath)
+
     private fun restoreRelativePath(relPath: String): String {
         val trimmed = relPath.trim('/')
         if (trimmed.isBlank()) return "Pictures/PYQAlbum"
@@ -3563,7 +3761,11 @@ object VaultStorage {
         var moved = 0
         entries.forEach { entry ->
             updateMeta(context, entry.id) { meta ->
-                meta.copy(folder = target)
+                val originalFolder = meta.importedFolder
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: meta.folder
+                meta.copy(folder = target, importedFolder = originalFolder)
             }
             moved++
         }

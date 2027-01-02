@@ -59,6 +59,7 @@ import com.pyqcr.ui.util.BatchMediaHelper
 import com.pyqcr.ui.util.FileOperationHelper
 import com.pyqcr.ui.viewmodel.AlbumViewModel
 import com.pyqcr.util.AiTagSelectionStore
+import com.pyqcr.util.AlbumStore
 import com.pyqcr.util.FavouriteStore
 import com.pyqcr.util.ImageEditSelectionStore
 import com.pyqcr.util.PermissionHelper
@@ -694,15 +695,24 @@ fun SearchBatchActionHost(
                 scope.launch {
                     val collageUri = buildCollageImage(context, order, collageColumns, collageBg)
                     if (collageUri != null) {
+                        val albumId = sourceAlbumId
                         var tagName: String? = null
                         if (autoTagCollage) {
                             tagName = withContext(Dispatchers.IO) {
-                                autoTagCollageImages(context, order, collageUri)
+                                autoTagCollageImages(context, order, collageUri, albumId)
                             }
                         }
                         viewModel.refreshImages()
                         if (tagName != null) {
-                            notify("Collage saved & tagged \"$tagName\"")
+                            notify(
+                                if (albumId != null) {
+                                    "Collage saved, tagged \"$tagName\" & added to the album"
+                                } else {
+                                    "Collage saved & tagged \"$tagName\""
+                                }
+                            )
+                        } else if (albumId != null) {
+                            notify("Collage of ${order.size} photo(s) saved & added to the album")
                         } else {
                             notify("Collage of ${order.size} photo(s) saved to Pictures/PYQAlbum")
                         }
@@ -837,18 +847,11 @@ private suspend fun buildCollageImage(
 private suspend fun autoTagCollageImages(
     context: Context,
     inputUris: List<String>,
-    collage: CollageResult
+    collage: CollageResult,
+    albumId: Long? = null
 ): String? = withContext(Dispatchers.IO) {
     val app = context.applicationContext as PyqCrApp
     val tagDao = app.database.tagDao()
-    val tagName = "Collage " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-    var tagId = tagDao.getTagByName(tagName)?.id
-        ?: tagDao.insertTag(TagEntity(name = tagName))
-    if (tagId == -1L) {
-        tagId = tagDao.getTagByName(tagName)?.id ?: -1L
-    }
-    if (tagId == -1L) return@withContext null
-
     app.database.imageDao().insertImage(
         ImageEntity(
             uri = collage.uri,
@@ -860,6 +863,16 @@ private suspend fun autoTagCollageImages(
             folderName = "PYQAlbum"
         )
     )
+    if (albumId != null) {
+        AlbumStore.addToAlbum(app.database.albumDao(), albumId, listOf(collage.uri))
+    }
+    val tagName = "Collage " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+    var tagId = tagDao.getTagByName(tagName)?.id
+        ?: tagDao.insertTag(TagEntity(name = tagName))
+    if (tagId == -1L) {
+        tagId = tagDao.getTagByName(tagName)?.id ?: -1L
+    }
+    if (tagId == -1L) return@withContext null
     tagDao.addTagToImages((inputUris + collage.uri).map { uri ->
         ImageTagCrossRef(imageUri = uri, tagId = tagId)
     })
