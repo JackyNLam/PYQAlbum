@@ -2297,7 +2297,7 @@ fun VaultScreen(onBack: () -> Unit) {
             } else {
                 "Move ${moveOutTargets.size} items out to folder"
             },
-            extraCardLabel = "Original folder\n$originalPathText",
+            extraCardLabel = "Original path\n$originalPathText",
             onPickExtra = {
                 val targets = moveOutTargets
                 showMoveOutDialog = false
@@ -2428,20 +2428,34 @@ private fun VaultCell(
                 )
             }
         }
-        // Name badge
+        // Name badge (with the original path underneath, ellipsised to cell width)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
+                .fillMaxWidth()
                 .background(Color(0xCC000000), RoundedCornerShape(2.dp))
                 .padding(horizontal = 3.dp, vertical = 1.dp)
         ) {
-            Text(
-                text = entry.displayName,
-                color = Color.White,
-                fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column {
+                Text(
+                    text = entry.displayName,
+                    color = Color.White,
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // Show original path for better context
+                val originalPath = entry.originalPathForDisplay()
+                if (originalPath.isNotEmpty() && originalPath != entry.displayName) {
+                    Text(
+                        text = originalPath,
+                        color = Color.LightGray,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

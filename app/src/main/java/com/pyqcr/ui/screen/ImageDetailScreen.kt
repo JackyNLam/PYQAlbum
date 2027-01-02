@@ -1330,6 +1330,7 @@ fun ImageDetailScreen(
     // image uses every pixel. Swipe down or system Back leaves the viewer.
 
     Scaffold(
+        containerColor = Color.Black,
         snackbarHost = { AppSnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         Box(
@@ -1346,13 +1347,10 @@ fun ImageDetailScreen(
 
             Box(
                 modifier = imageModifier
-                    .background(
-                        if (zoomingOut) {
-                            Color.Black.copy(alpha = zoomProgress)
-                        } else {
-                            Color.Black
-                        }
-                    )
+                    // Keep the viewer background opaque black while the picture
+                    // shrinks back into its thumbnail — fading it out exposed
+                    // the white window behind and flashed on every close.
+                    .background(Color.Black)
                     .clipToBounds()
                     .onSizeChanged {
                         viewSize = Size(it.width.toFloat(), it.height.toFloat())

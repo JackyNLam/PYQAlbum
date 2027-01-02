@@ -64,6 +64,9 @@ interface TagDao {
     @Query("SELECT DISTINCT c.imageUri FROM image_tag_cross_ref c")
     fun getAllTaggedImageUris(): Flow<List<String>>
 
+    @Query("SELECT * FROM image_tag_cross_ref")
+    fun getAllCrossRefs(): Flow<List<ImageTagCrossRef>>
+
     /** Re-point one image's cross-refs to [newUri] (used after an in-app move). */
     @Query("UPDATE image_tag_cross_ref SET imageUri = :newUri WHERE imageUri = :oldUri")
     suspend fun moveImageCrossRef(oldUri: String, newUri: String)

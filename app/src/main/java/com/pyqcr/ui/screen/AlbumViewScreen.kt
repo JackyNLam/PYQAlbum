@@ -1422,7 +1422,8 @@ fun AlbumViewScreen(
         onAlbumMoved = {
             selectedImageUris = emptySet()
             isMultiSelectMode = false
-        }
+        },
+        autoTagCollage = true
     )
 }
 

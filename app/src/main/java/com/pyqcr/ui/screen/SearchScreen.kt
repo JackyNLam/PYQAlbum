@@ -64,7 +64,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,7 +126,52 @@ private data class AppliedSearch(
     val minSizeMb: String,
     val maxSizeMb: String,
     val minRating: Float,
-    val minAiScore: Float
+    val minAiScore: Float,
+    val selectedTagIds: Set<Long> = emptySet()
+)
+
+/** Keeps the last Search snapshot across navigation to the detail viewer. */
+private val AppliedSearchSaver = listSaver<AppliedSearch?, Any>(
+    save = { value ->
+        if (value == null) emptyList() else listOf(
+            value.name,
+            value.folder,
+            value.albumId ?: -1L,
+            value.dateFrom,
+            value.dateTo,
+            value.minSizeMb,
+            value.maxSizeMb,
+            value.minRating,
+            value.minAiScore,
+            value.selectedTagIds.joinToString(",")
+        )
+    },
+    restore = { list ->
+        if (list.isEmpty()) return@listSaver null
+        AppliedSearch(
+            name = list[0] as String,
+            folder = list[1] as String,
+            albumId = (list[2] as Long).takeIf { it >= 0L },
+            dateFrom = list[3] as String,
+            dateTo = list[4] as String,
+            minSizeMb = list[5] as String,
+            maxSizeMb = list[6] as String,
+            minRating = list[7] as Float,
+            minAiScore = list[8] as Float,
+            selectedTagIds = (list[9] as String)
+                .split(",")
+                .mapNotNull { it.toLongOrNull() }
+                .toSet()
+        )
+    }
+)
+
+private val TagIdSetSaver = Saver<Set<Long>, String>(
+    save = { it.joinToString(",") },
+    restore = { text ->
+        if (text.isBlank()) emptySet()
+        else text.split(",").mapNotNull { it.toLongOrNull() }.toSet()
+    }
 )
 
 /**
@@ -147,13 +195,23 @@ fun SearchScreen(
     val app = context.applicationContext as PyqCrApp
     val repository = remember { AlbumRepository(context, app.database) }
     val albumDao = remember { app.database.albumDao() }
+    val tagDao = remember { app.database.tagDao() }
     val albumsFlow = remember { albumDao.getAllAlbums() }
     val albumItemsFlow = remember { albumDao.getAllAlbumItems() }
+    val tagsFlow = remember { tagDao.getAllTags() }
+    val tagCrossRefsFlow = remember { tagDao.getAllCrossRefs() }
     val albums by albumsFlow.collectAsState(initial = emptyList())
     val albumItems by albumItemsFlow.collectAsState(initial = emptyList())
+    val tags by tagsFlow.collectAsState(initial = emptyList())
+    val tagCrossRefs by tagCrossRefsFlow.collectAsState(initial = emptyList())
     val albumUriSets = remember(albumItems) {
         albumItems.groupBy { it.albumId }
             .mapValues { (_, rows) -> rows.map { it.imageUri }.toSet() }
+    }
+    // uri -> tag ids, so tag filtering is one lookup per item
+    val tagsByUri = remember(tagCrossRefs) {
+        tagCrossRefs.groupBy { it.imageUri }
+            .mapValues { (_, rows) -> rows.map { it.tagId }.toSet() }
     }
 
     var images by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
@@ -171,22 +229,28 @@ fun SearchScreen(
 
     val library = remember(images, videos) { images + videos }
 
-    var nameQuery by remember { mutableStateOf("") }
-    var folderQuery by remember { mutableStateOf("") }
-    var selectedAlbumId by remember { mutableStateOf<Long?>(null) }
+    var nameQuery by rememberSaveable { mutableStateOf("") }
+    var folderQuery by rememberSaveable { mutableStateOf("") }
+    var selectedAlbumId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAlbumMenu by remember { mutableStateOf(false) }
-    var dateFrom by remember { mutableStateOf("") }
-    var dateTo by remember { mutableStateOf("") }
-    var minSizeMb by remember { mutableStateOf("") }
-    var maxSizeMb by remember { mutableStateOf("") }
-    var minRating by remember { mutableFloatStateOf(0f) }
-    var minAiScore by remember { mutableFloatStateOf(0f) }
-    var sort by remember { mutableStateOf(SearchSort.NEWEST) }
+    var dateFrom by rememberSaveable { mutableStateOf("") }
+    var dateTo by rememberSaveable { mutableStateOf("") }
+    var minSizeMb by rememberSaveable { mutableStateOf("") }
+    var maxSizeMb by rememberSaveable { mutableStateOf("") }
+    var minRating by rememberSaveable { mutableFloatStateOf(0f) }
+    var minAiScore by rememberSaveable { mutableFloatStateOf(0f) }
+    var sort by rememberSaveable { mutableStateOf(SearchSort.NEWEST) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showFolderMenu by remember { mutableStateOf(false) }
+    // Multi-select tag filter (AND: an item must carry every selected tag)
+    var selectedTagIds by rememberSaveable(stateSaver = TagIdSetSaver) {
+        mutableStateOf<Set<Long>>(emptySet())
+    }
     // The criteria the last Search press ran with. Null until then, so the
     // list is built from this snapshot and never from the live form fields.
-    var applied by remember { mutableStateOf<AppliedSearch?>(null) }
+    var applied by rememberSaveable(stateSaver = AppliedSearchSaver) {
+        mutableStateOf<AppliedSearch?>(null)
+    }
 
     // ---- multi-select (the folder view's batch actions) -------------------
     var multiSelect by remember { mutableStateOf(false) }
@@ -195,6 +259,14 @@ fun SearchScreen(
     var albumDialogUris by remember { mutableStateOf<List<String>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    // Result-list viewport memory: saved when this screen is paused (opening
+    // the detail viewer) and applied once the results are rendered again.
+    val resultListState = rememberLazyListState()
+    var pendingResultAnchor by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingResultOffset by rememberSaveable { mutableIntStateOf(0) }
+    var resultScreenResumed by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // A new search starts a fresh selection: acting on rows that are no longer
     // on screen would be a surprise.
@@ -205,6 +277,8 @@ fun SearchScreen(
 
     /** Filter the library with exactly what the form holds right now. */
     fun runSearch() {
+        pendingResultAnchor = null
+        pendingResultOffset = 0
         applied = AppliedSearch(
             name = nameQuery.trim(),
             folder = folderQuery.trim(),
@@ -214,7 +288,8 @@ fun SearchScreen(
             minSizeMb = minSizeMb.trim(),
             maxSizeMb = maxSizeMb.trim(),
             minRating = minRating,
-            minAiScore = minAiScore
+            minAiScore = minAiScore,
+            selectedTagIds = selectedTagIds
         )
     }
 
@@ -228,13 +303,17 @@ fun SearchScreen(
         maxSizeMb = ""
         minRating = 0f
         minAiScore = 0f
+        selectedTagIds = emptySet()
+        pendingResultAnchor = null
+        pendingResultOffset = 0
         applied = null
     }
 
     val hasFilters = nameQuery.isNotBlank() || folderQuery.isNotBlank() ||
         selectedAlbumId != null ||
         dateFrom.isNotBlank() || dateTo.isNotBlank() || minSizeMb.isNotBlank() ||
-        maxSizeMb.isNotBlank() || minRating > 0f || minAiScore > 0f
+        maxSizeMb.isNotBlank() || minRating > 0f || minAiScore > 0f ||
+        selectedTagIds.isNotEmpty()
 
     val folders = remember(library) {
         library.map { it.folderName }.distinct().sortedBy { it.lowercase() }
@@ -244,7 +323,7 @@ fun SearchScreen(
         albums.firstOrNull { it.id == selectedAlbumId }
     }
 
-    val results: List<ImageItem> = remember(library, applied, sort, albumUriSets) {
+    val results: List<ImageItem> = remember(library, applied, sort, albumUriSets, tagsByUri) {
         val query = applied
         if (query == null) {
             emptyList()
@@ -256,6 +335,7 @@ fun SearchScreen(
             val name = query.name.lowercase()
             val folder = query.folder.lowercase()
             val albumUriSet = query.albumId?.let { albumUriSets[it] ?: emptySet() }
+            val requiredTags = query.selectedTagIds
             val matched = library.filter { item ->
                 (name.isEmpty() || item.displayName.lowercase().contains(name)) &&
                     (folder.isEmpty() || item.folderName.lowercase().contains(folder)) &&
@@ -265,7 +345,8 @@ fun SearchScreen(
                     (minBytes == null || item.sizeBytes >= minBytes.toLong()) &&
                     (maxBytes == null || item.sizeBytes <= maxBytes.toLong()) &&
                     (query.minRating <= 0f || item.rating >= query.minRating) &&
-                    (query.minAiScore <= 0f || (item.aiScore ?: -1f) >= query.minAiScore)
+                    (query.minAiScore <= 0f || (item.aiScore ?: -1f) >= query.minAiScore) &&
+                    (requiredTags.isEmpty() || tagsByUri[item.uri].orEmpty().containsAll(requiredTags))
             }
             when (sort) {
                 SearchSort.NEWEST -> matched.sortedByDescending { itemSearchDate(it) }
@@ -289,27 +370,39 @@ fun SearchScreen(
     }
 
     val resultUris = remember(results) { results.map { it.uri } }
-    val resultListState = rememberLazyListState()
-    var pendingResultAnchor by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingResultOffset by rememberSaveable { mutableIntStateOf(0) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, applied) {
+    val currentApplied by rememberUpdatedState(applied)
+    val currentResults by rememberUpdatedState(results)
+
+    // Remember the exact result-row viewport when leaving this screen (opening
+    // the detail viewer or backgrounding the app), then restore it once the
+    // results are rendered again — the list can be empty for a frame while the
+    // library flow re-emits, so the restore effect retries on each emission.
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val anchorUri = pendingResultAnchor
-                if (anchorUri != null) {
-                    val index = results.indexOfFirst { it.uri == anchorUri }
-                    if (index >= 0) {
-                        scope.launch {
-                            resultListState.scrollToItem(index, pendingResultOffset)
-                        }
-                    }
-                    pendingResultAnchor = null
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                val visible = resultListState.layoutInfo.visibleItemsInfo
+                if (visible.isNotEmpty() && currentApplied != null) {
+                    val first = visible.first()
+                    pendingResultAnchor = currentResults.getOrNull(first.index)?.uri
+                    pendingResultOffset = first.offset
                 }
+                resultScreenResumed = false
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                resultScreenResumed = true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(pendingResultAnchor, pendingResultOffset, results, resultScreenResumed, applied) {
+        if (!resultScreenResumed) return@LaunchedEffect
+        val anchorUri = pendingResultAnchor ?: return@LaunchedEffect
+        if (results.isEmpty()) return@LaunchedEffect
+        val index = results.indexOfFirst { it.uri == anchorUri }
+        if (index >= 0) {
+            resultListState.scrollToItem(index, pendingResultOffset)
+            pendingResultAnchor = null
+        }
     }
 
     /** Quick date chips write the two fields, so the range stays editable. */
@@ -492,6 +585,37 @@ fun SearchScreen(
                                         selectedAlbumId = album.id
                                         showAlbumMenu = false
                                     }
+                                )
+                            }
+                        }
+                    }
+
+                    // Tag filter — multi-select chips (AND: the item must
+                    // carry every selected tag).
+                    if (tags.isNotEmpty()) {
+                        Text(
+                            text = if (selectedTagIds.isEmpty()) "Any tag"
+                            else "Tags (${selectedTagIds.size} selected)",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            tags.forEach { tag ->
+                                val selected = tag.id in selectedTagIds
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedTagIds = if (selected)
+                                            selectedTagIds - tag.id
+                                        else
+                                            selectedTagIds + tag.id
+                                    },
+                                    label = { Text(tag.name) }
                                 )
                             }
                         }
@@ -736,8 +860,8 @@ fun SearchScreen(
                                             selection = if (checked) selection - item.uri
                                             else selection + item.uri
                                         } else {
-                                            pendingResultAnchor = item.uri
-                                            pendingResultOffset = 0
+                                            // The viewport is captured on ON_PAUSE
+                                            // and restored when this screen resumes.
                                             onImageClick(item.uri, resultUris)
                                         }
                                     },

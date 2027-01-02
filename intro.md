@@ -37,7 +37,7 @@
 | `ai_edit` / AiEditScreen | AI 改圖（qwen-image-2.0，來源圖＋區域選取＋參考圖＋prompt，10 個儲存槽） |
 | `image_edit` / ImageEditScreen | 非 AI 編輯：裁切、縮放、任意角度旋轉、畫筆/馬賽克、文字、多圖層＋Reveal 筆刷 |
 | `ai_rating` / AiRatingScreen | AI 評分配置、選取佇列、前景/背景執行、進度與 debug log |
-| `search` / SearchScreen | 全庫搜尋：檔名、資料夾、日期區間、大小、星等、AI 分數（按 Search 才套用，表單與結果分頁） |
+| `search` / SearchScreen | 全庫搜尋：檔名、資料夾、日期區間、大小、星等、AI 分數、標籤多選（按 Search 才套用，表單與結果分頁） |
 | `ai_select` / AiSelectScreen | 過渡頁，自動轉到 AiRatingScreen |
 | `batch_edit/{mode}` / BatchEditScreen | 批次標籤 / 評分 / 縮放 |
 | `vault` / VaultScreen | 密碼門禁的私人保險箱（AES-256-GCM 加密） |
@@ -50,11 +50,11 @@
 - **資料夾模式**：兩欄資料夾卡片（圖片＋影片合計數量），可依修改日期/數量/名稱排序；進入資料夾後媒體格可排序與 **Group by**（Day/Month/Year/Rating/AI Score），長按分組標頭可整組多選。
 - **Album View 自訂順序**：相簿清單可切到「Custom order (drag)」，長按卡片左上角拖曳把手即可拖曳排序；拖曳時依手指所在的格位即時重排（卡片放大、抬升並讓位），放開後用單一 Room transaction 寫入順序，重新開啟 App 後仍保留。其餘建立時間、名稱、項目數、最後修改時間排序選項亦保留。
 - **全螢幕檢視器**：無頂欄；下滑返回、上滑顯示浮動動作列（Info / Tags / AI Rating / AI Edit / Favourite / Resize / Rename / Text / Read QR / WeChat Grid / Copy / Move / Vault / Delete）；左右滑依目前顯示順序切換；縮放最高 30x（原生解析度）、平移 1:1 並限制邊界。
-- **大圖 zoom 過渡**：所有媒體（資料夾格、相簿、自訂相簿、Search、Tag、Rating、回收桶、Photo Vault）點開大圖時，畫面由縮圖位置放大到全螢幕；下滑或按返回離開大圖時，畫面縮小回原縮圖位置後才關閉（縮圖座標記錄於 `MediaTransition.kt` 的 `MediaThumbnailBounds`）。
+- **大圖 zoom 過渡**：所有媒體（資料夾格、相簿、自訂相簿、Search、Tag、Rating、回收桶、Photo Vault）點開大圖時，畫面由縮圖位置放大到全螢幕；下滑或按返回離開大圖時，畫面縮小回原縮圖位置後才關閉（縮圖座標記錄於 `MediaTransition.kt` 的 `MediaThumbnailBounds`）。檢視器全程使用不透明純黑背景（Scaffold containerColor 也是黑色），離開時不再淡出背景，避免返回上一層時閃白。
 - **影片/GIF/動態照片**：影片顯示實際解碼幀並可播放（播放/暫停、拖曳進度、±10 秒、截圖）；GIF/動態 WebP 自動播放且有相同控制列；Motion Photo 可抽播放內嵌影片。
 - 狀態還原：還原所在資料夾與滾動位置、縮放取景；返回時錨點維持同一張縮圖。
 - 未評分/AI 徽章：使用者評分金色數字、AI 選取 ✨ 徽章、♥ 最愛徽章。
-- **Search**：AND 條件、按下 Search 才查詢；結果清單可長按多選，沿用 `BatchMultiSelectBar` 批次動作；點開檢視器照結果順序滑動；從檢視器下滑返回時會回到開啟圖片前的同一筆搜尋結果位置；涵蓋圖片與影片（影片無評分/AI 分數）。
+- **Search**：AND 條件、按下 Search 才查詢；支援**多選標籤篩選**（FilterChip 列，AND：符合所有選中標籤）；結果清單可長按多選，沿用 `BatchMultiSelectBar` 批次動作；點開檢視器照結果順序滑動；從檢視器下滑返回時會回到開啟圖片前的同一筆搜尋結果位置（螢幕 ON_PAUSE 時記錄首個可見項目與像素偏移，結果重新載入後以 `scrollToItem` 還原，搜尋條件也以 `rememberSaveable` 保留）；涵蓋圖片與影片（影片無評分/AI 分數）。
 
 ### AI 功能
 - **AI Rating**：保存 API Key（EncryptedSharedPreferences）與模型名稱；選取佇列持久化。可用 **Run AI Rating**（WorkManager 背景，離開畫面仍跑，URI 清單用 cache file 繞過 10 KiB 限制）或 **Submit to AI Rating**（前景執行，OkHttp 可中斷）。有確定進度條 X/Y、狀態列、停止按鈕、debug log（HTTP 回應、重試等）。縮圖前會縮到 800px 並快取，且有 OOM-safe 降級（最後送原圖）。
@@ -70,7 +70,7 @@
 - **Copy / Move**：目的地先用 App 內資料夾選擇器（資料夾卡片），可切 All folders 檔案瀏覽器或 System SAF。Copy 依 MediaStore → 直接檔案 → SAF 順序寫入。Move 優先 in-place 更新 `RELATIVE_PATH`（同一 row、URI 與 metadata 保留）；不行才 probe → 複製 → 驗證大小 → 無對話框刪原件，刪不掉就保留並回報。舊的 `renameTo` 路徑已移除。
 - **Delete**：Android 11+ 先移入系統回收站（直接寫 `IS_TRASHED=1`，不彈確認框），再處理非自有檔案；必要時一次性導向 All files access，且**絕不開 SAF 資料夾選擇器**。嘗試多種 provider URI 形式；輪詢 `awaitTrashedRows` 等待 trash flag 生效；`survivingUris` 驗證後用單一 toast 誠實回報 `x/y`；失敗顯示詳細診斷對話框並寫 logcat（`FileOpHelper`）。
 - **Recycle Bin**：保留原資料夾結構；每資料夾可批次 Restore / Delete permanently；處理多 volume、trash URI、untrash 失敗回滾、consent dialog 結果驗證；全螢幕檢視器支援縮放、上滑動作面板、左右切換、影片播放。
-- **Collage**：≥2 張，選背景色、欄數 2–5、順序，輸出並自動加上唯一 `Collage <timestamp>` 標籤。
+- **Collage**：≥2 張，選背景色、欄數 2–5、順序，輸出並自動加上唯一 `Collage <timestamp>` 標籤，輸入原圖與拼圖輸出都會被標記（Folder View 與 Album View 皆同；Album View 經 `SearchBatchActions` 的 `autoTagCollage` 共用流程並寫入 Room `ImageEntity`）。
 - **Resize**（批次/單張）：500/1000/2000/自訂寬、可選 Pad to square + 背景色。
 - **Favourite**：寫 MediaStore `IS_FAVORITE`（Android 13+ 優先用 `createFavoriteRequest`，11/12 直接寫入並驗證）；同步鏡像到 `Pictures/PYQAlbum/Favourites/` 讓微信等只認檔案的 picker 看得到；啟動時冪等清理/補齊，禁止重複鏡像。系統相簿設定的最愛也會在回前景時重讀。
 - **All files access**：照片權限後詢問一次 `MANAGE_EXTERNAL_STORAGE`，用於全機資料夾瀏覽/複製/移動/匯出；HONOR 平行空間等拒寫目錄時自動申請一個頂層 SAF tree grant 並持久記住（`SafGrantStore`），之後同樹寫入不再詢問。
@@ -84,7 +84,7 @@
 - 保留來源資料夾結構；可從相簿全螢幕選圖匯入（含影片），匯入後不自動加密。
 - **Encrypt**：AES-256-GCM，每檔隨機 salt + PBKDF2 + `PYQVAULT1` header，明文刪除；加密項目顯示 🔒，未解密不能檢視或移出。
 - **Decrypt**：輸入儲存金鑰，逐檔長度驗證後原子 temp-file 交換，金鑰錯誤則全不動。
-- **Move out**：回到原資料夾（標準媒體目錄）否則 `Pictures/PYQAlbum`，逐位元組驗證後才移除保險箱副本；移出選擇畫面與檢視器動作面板都會顯示該項目的 **Original path**（匯入時保存的完整來源路徑，舊資料以 relPath／相簿名 fallback）。
+- **Move out**：回到原資料夾（標準媒體目錄）否則 `Pictures/PYQAlbum`，逐位元組驗證後才移除保險箱副本；移出選擇畫面的卡片標題為 **Original path**、檢視器動作面板與保險箱格仔都會顯示該項目的 **Original path**（匯入時保存的完整來源路徑，舊資料以 relPath／相簿名 fallback）；移出完成的 Toast 也會附上來源路徑摘要。
 - 批次列與資料夾視圖同款單列列；檢視器支援 30x 縮放、左右瀏覽、上滑動作、下滑關閉、影片播放、Read QR。
 - **Vault 內部資料夾移動**：可從資料夾內多選或全螢幕檢視器動作列，把項目移到保險箱內的其他既有資料夾，也可輸入名稱建立新資料夾；只更新保險箱分類 metadata，不改動加密內容或媒體 bytes。
 

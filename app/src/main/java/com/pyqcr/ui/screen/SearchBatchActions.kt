@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pyqcr.PyqCrApp
 import com.pyqcr.ai.AiEditSelectionStore
+import com.pyqcr.data.db.ImageEntity
+import com.pyqcr.data.db.ImageTagCrossRef
 import com.pyqcr.data.db.TagEntity
 import com.pyqcr.data.model.ImageItem
 import com.pyqcr.ui.component.ActionKey
@@ -65,6 +67,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** The batch actions the search result list offers — the folder view's menu. */
 enum class SearchBatchAction {
@@ -124,6 +129,7 @@ fun SearchBatchActionHost(
     onNavigateToAiEdit: () -> Unit,
     sourceAlbumId: Long? = null,
     onAlbumMoved: (() -> Unit)? = null,
+    autoTagCollage: Boolean = false,
     viewModel: AlbumViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -686,10 +692,20 @@ fun SearchBatchActionHost(
                 showCollage = false
                 onConsumed()
                 scope.launch {
-                    val saved = buildCollageImage(context, order, collageColumns, collageBg)
-                    if (saved) {
+                    val collageUri = buildCollageImage(context, order, collageColumns, collageBg)
+                    if (collageUri != null) {
+                        var tagName: String? = null
+                        if (autoTagCollage) {
+                            tagName = withContext(Dispatchers.IO) {
+                                autoTagCollageImages(context, order, collageUri)
+                            }
+                        }
                         viewModel.refreshImages()
-                        notify("Collage of ${order.size} photo(s) saved to Pictures/PYQAlbum")
+                        if (tagName != null) {
+                            notify("Collage saved & tagged \"$tagName\"")
+                        } else {
+                            notify("Collage of ${order.size} photo(s) saved to Pictures/PYQAlbum")
+                        }
                     } else {
                         notify("Could not save the collage")
                     }
@@ -779,26 +795,73 @@ private fun saveAiSelected(context: Context, uris: Set<String>) {
         .edit().putStringSet(AI_SELECT_KEY, uris).apply()
 }
 
+/** Result of building a collage JPEG, needed to register it in Room. */
+private data class CollageResult(
+    val uri: String,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long
+)
+
 /**
- * Build one collage JPEG from [uris] and register it in the library — the same
- * pipeline the folder view's Collage action uses, minus the automatic tag.
+ * Build one collage JPEG from [uris] and publish it into MediaStore — the same
+ * pipeline the folder view's Collage action uses.
  */
 private suspend fun buildCollageImage(
     context: Context,
     uris: List<String>,
     columns: Int,
     backgroundColor: Int
-): Boolean = withContext(Dispatchers.IO) {
+): CollageResult? = withContext(Dispatchers.IO) {
     val bitmap = com.pyqcr.util.ImageUtil.createCollage(
         context = context,
         sourceUris = uris,
         columns = columns,
         backgroundColor = backgroundColor
-    ) ?: return@withContext false
+    ) ?: return@withContext null
     val fileName = "collage_${System.currentTimeMillis()}.jpg"
-    // The JPEG is published into MediaStore, so the library refresh that runs
-    // after this picks it up — no separate Room insert needed.
     val collageUri = com.pyqcr.util.ImageUtil.saveCollageBitmap(context, bitmap, fileName)
+    val result = collageUri?.let {
+        CollageResult(it, fileName, bitmap.width, bitmap.height, bitmap.byteCount.toLong())
+    }
     bitmap.recycle()
-    collageUri != null
+    result
+}
+
+/**
+ * Register the collage in the library, create a unique tag and tag every input
+ * plus the collage output — mirrors the folder view's Collage action.
+ * Returns the generated tag name, or null when tagging failed.
+ */
+private suspend fun autoTagCollageImages(
+    context: Context,
+    inputUris: List<String>,
+    collage: CollageResult
+): String? = withContext(Dispatchers.IO) {
+    val app = context.applicationContext as PyqCrApp
+    val tagDao = app.database.tagDao()
+    val tagName = "Collage " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+    var tagId = tagDao.getTagByName(tagName)?.id
+        ?: tagDao.insertTag(TagEntity(name = tagName))
+    if (tagId == -1L) {
+        tagId = tagDao.getTagByName(tagName)?.id ?: -1L
+    }
+    if (tagId == -1L) return@withContext null
+
+    app.database.imageDao().insertImage(
+        ImageEntity(
+            uri = collage.uri,
+            displayName = collage.name,
+            width = collage.width,
+            height = collage.height,
+            sizeBytes = collage.sizeBytes,
+            dateAdded = System.currentTimeMillis() / 1000,
+            folderName = "PYQAlbum"
+        )
+    )
+    tagDao.addTagToImages((inputUris + collage.uri).map { uri ->
+        ImageTagCrossRef(imageUri = uri, tagId = tagId)
+    })
+    tagName
 }
